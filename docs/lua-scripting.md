@@ -1,3 +1,33 @@
+# Lua scripting
+
+Pangea Ports embeds Lua 5.4.6 in a shared C host, with native adapters for all
+eight games. Scripts use the `pangea` module and return a table of callbacks.
+They receive snapshots and generation-checked object handles, never native
+object pointers. API and contract versions are currently both `1`.
+
+## Reading guide
+
+- [Runtime and authoring](scripting-runtime.md): loading, hooks, object lifetime,
+  scheduling, sandbox, budgets, failure handling, and verification.
+- [Configuration and packages](script-config.md): runtime JSON, editor sidecars,
+  assets, imports, and the different export formats.
+- [Lua examples](script-examples.md): level hooks, custom objects, timers,
+  persistence, native item interception, and controller ownership.
+- [Game support](script-game-matrix.md): lifecycle names, item surfaces, model
+  formats, and native adapter restrictions.
+- [Editor workflow](scripting-editor.md): Custom Objects, each Scripts tab,
+  placements, code intelligence, and known authoring limitations.
+- [Shared libraries and IDE authoring](script-library-workflow.md): reusable
+  pack bases, Git projects, source-folder updates and import conflict review.
+- [Editor assessment](../../../docs/scripting-editor-review.md): source-backed
+  comparison of the current UI with runtime capabilities and proposed changes.
+
+The reference below is generated from the editor/runtime contract. It lists
+signatures; the linked guides explain how to use them. Detailed native asset,
+presentation, and gameplay semantics follow the generated reference.
+
+## Generated contract reference
+
 <!-- BEGIN GENERATED SCRIPTING CONTRACT INDEX -->
 
 This index is generated from `frontend/src/editor/subviews/scripts/scriptContract.ts`.

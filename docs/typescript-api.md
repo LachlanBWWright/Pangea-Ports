@@ -49,7 +49,7 @@ It also exports game-specific hook module types from
 all eight ports. These types model each game's adapter shape before every C
 adapter is wired.
 
-Config tooling can validate `Data/Scripts/config/levels.json` with:
+Historical config tooling validates its older subset with:
 
 ```ts
 import { parseScriptConfigV1 } from "@pangea-ports/script-types/config";
@@ -57,5 +57,7 @@ import { parseScriptConfigV1 } from "@pangea-ports/script-types/config";
 const result = parseScriptConfigV1(json);
 ```
 
-The parser returns a `neverthrow` `Result` and validates unknown JSON with Zod
-before exposing typed config data.
+The parser returns a `neverthrow` `Result` and validates unknown JSON with Zod.
+It does not preserve the modern custom-object/replacement fields. Do not use
+it to round-trip current editor packages; see [configuration and packages](script-config.md)
+for the current native parser, frontend schemas and their differences.

@@ -1,9 +1,10 @@
 # Level Editor Scripting Plan
 
 > Historical TypeScript/JavaScript planning document. The active scripting
-> roadmap is `SCRIPTING_ROADMAP.md`; production game scripts use the shared
-> Lua 5.4 contract and generated LuaLS declarations documented in
-> `lua-scripting.md`.
+> implementation is documented in [Lua scripting](lua-scripting.md),
+> [the runtime guide](scripting-runtime.md) and [the editor guide](scripting-editor.md).
+> Production scripts use the shared Lua 5.4 contract and generated LuaLS
+> declarations. This plan is not the current schema or capability reference.
 
 ## Goal
 

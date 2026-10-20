@@ -12,6 +12,7 @@
 #include "Pomme.h"
 #include "PommeInit.h"
 #include "PommeFiles.h"
+#include "../../../shared/editor_data_root.h"
 
 extern "C"
 {
@@ -43,6 +44,12 @@ extern "C"
 
 static fs::path FindGameData(const char* executablePath)
 {
+	if (!PangeaEditor::dataRoot.empty())
+	{
+		const fs::path editorData(PangeaEditor::dataRoot.string());
+		gDataSpec = Pomme::Files::HostPathToFSSpec(editorData / "System");
+		return editorData;
+	}
 	fs::path dataPath;
 
 	int attemptNum = 0;
@@ -274,6 +281,8 @@ static void Shutdown()
 
 int main(int argc, char** argv)
 {
+	const int editorStatus = PangeaEditor::Configure(argc, argv);
+	if (editorStatus >= 0) return editorStatus;
 	bool success = true;
 	std::string uncaught = "";
 

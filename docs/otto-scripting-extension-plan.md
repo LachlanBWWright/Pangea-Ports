@@ -1,8 +1,10 @@
 # Otto Matic Scripting Extension Plan
 
 > Historical TypeScript/JavaScript extension plan. It is retained as design
-> history only; the active implementation uses the shared Lua 5.4 runtime and
-> `SCRIPTING_ROADMAP.md` acceptance criteria.
+> history only; the active implementation uses the shared Lua 5.4 runtime.
+> See [Lua scripting](lua-scripting.md) and [the runtime guide](scripting-runtime.md)
+> for current semantics, and [the editor assessment](../../../docs/scripting-editor-review.md)
+> for the current workflow gaps.
 
 ## Goal
 
