@@ -143,6 +143,8 @@ const float			gFenceHeight[NUM_FENCE_TYPES] =
 };
 
 
+#include "../../../../shared/script/pangea_native_fence_height.inc"
+
 static MOVertexArrayData		gFenceTriMeshData[MAX_FENCES];
 static MOTriangleIndecies		gFenceTriangles[MAX_FENCES][MAX_NUBS_IN_FENCE*2];
 static OGLPoint3D				gFencePoints[MAX_FENCES][MAX_NUBS_IN_FENCE*2];

@@ -1,4 +1,5 @@
 #pragma once
+#include "../../../../shared/enemy_limits.h"
 
 
 #include "Pomme.h"
@@ -215,8 +216,8 @@ extern	short						gCurrentRopeJoint;
 extern	short						gMoney;
 extern	short						gNumBlueClovers;
 extern	short						gNumCollisions;
-extern	short						gNumEnemies;
-extern	short						gNumEnemyOfKind[];
+extern	int							gNumEnemies;
+extern	int							gNumEnemyOfKind[];
 extern	short						gNumGoldClovers;
 extern	short						gNumGreenClovers;
 extern	short						gNumLadyBugsThisArea;

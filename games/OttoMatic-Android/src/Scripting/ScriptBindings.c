@@ -127,120 +127,140 @@ static const PangeaScriptNativeItem kNativeItems[] =
 	},
 	{
 		.id = "ottomatic.squooshy",
+		.actorRequirements = &(const PangeaScriptNativeActorRequirements){SKELETON_TYPE_SQUOOSHY, -1},
 		.nativeType = 3,
 		.category = "enemy",
 		.dependencySummary = "squooshy assets, terrain, and native enemy AI",
 	},
 	{
 		.id = "ottomatic.brainAlien",
+		.actorRequirements = &(const PangeaScriptNativeActorRequirements){SKELETON_TYPE_BRAINALIEN, -1},
 		.nativeType = 7,
 		.category = "enemy",
 		.dependencySummary = "brain-alien assets, terrain, and native enemy AI",
 	},
 	{
 		.id = "ottomatic.onion",
+		.actorRequirements = &(const PangeaScriptNativeActorRequirements){SKELETON_TYPE_ONION, LEVEL_NUM_FARM},
 		.nativeType = 8,
 		.category = "enemy",
 		.dependencySummary = "onion assets, terrain, and native enemy AI",
 	},
 	{
 		.id = "ottomatic.corn",
+		.actorRequirements = &(const PangeaScriptNativeActorRequirements){SKELETON_TYPE_CORN, LEVEL_NUM_FARM},
 		.nativeType = 9,
 		.category = "enemy",
 		.dependencySummary = "corn assets, terrain, and native enemy AI",
 	},
 	{
 		.id = "ottomatic.tomato",
+		.actorRequirements = &(const PangeaScriptNativeActorRequirements){SKELETON_TYPE_TOMATO, LEVEL_NUM_FARM},
 		.nativeType = 10,
 		.category = "enemy",
 		.dependencySummary = "tomato assets, terrain, and native enemy AI",
 	},
 	{
 		.id = "ottomatic.blob",
+		.actorRequirements = &(const PangeaScriptNativeActorRequirements){SKELETON_TYPE_BLOB, LEVEL_NUM_BLOB},
 		.nativeType = 30,
 		.category = "enemy",
 		.dependencySummary = "blob assets, terrain, and native enemy AI",
 	},
 	{
 		.id = "ottomatic.slimeMech",
+		.actorRequirements = &(const PangeaScriptNativeActorRequirements){-1, LEVEL_NUM_BLOB},
 		.nativeType = 38,
 		.category = "enemy",
 		.dependencySummary = "slime-mech assets, terrain, and native enemy AI",
 	},
 	{
 		.id = "ottomatic.flamester",
+		.actorRequirements = &(const PangeaScriptNativeActorRequirements){SKELETON_TYPE_FLAMESTER, LEVEL_NUM_FIREICE},
 		.nativeType = 49,
 		.category = "enemy",
 		.dependencySummary = "flamester assets, terrain, and native enemy AI",
 	},
 	{
 		.id = "ottomatic.giantLizard",
+		.actorRequirements = &(const PangeaScriptNativeActorRequirements){SKELETON_TYPE_GIANTLIZARD, LEVEL_NUM_JUNGLE},
 		.nativeType = 50,
 		.category = "enemy",
 		.dependencySummary = "giant-lizard assets, terrain, and native enemy AI",
 	},
 	{
 		.id = "ottomatic.flyTrap",
+		.actorRequirements = &(const PangeaScriptNativeActorRequirements){SKELETON_TYPE_FLYTRAP, LEVEL_NUM_JUNGLE},
 		.nativeType = 51,
 		.category = "enemy",
 		.dependencySummary = "fly-trap assets, terrain, and native enemy AI",
 	},
 	{
 		.id = "ottomatic.mantis",
+		.actorRequirements = &(const PangeaScriptNativeActorRequirements){SKELETON_TYPE_MANTIS, LEVEL_NUM_JUNGLE},
 		.nativeType = 52,
 		.category = "enemy",
 		.dependencySummary = "mantis assets, terrain, and native enemy AI",
 	},
 	{
 		.id = "ottomatic.mutant",
+		.actorRequirements = &(const PangeaScriptNativeActorRequirements){SKELETON_TYPE_MUTANT, LEVEL_NUM_APOCALYPSE},
 		.nativeType = 59,
 		.category = "enemy",
 		.dependencySummary = "mutant assets, terrain, and native enemy AI",
 	},
 	{
 		.id = "ottomatic.mutantRobot",
+		.actorRequirements = &(const PangeaScriptNativeActorRequirements){SKELETON_TYPE_MUTANTROBOT, LEVEL_NUM_APOCALYPSE},
 		.nativeType = 60,
 		.category = "enemy",
 		.dependencySummary = "mutant-robot assets, terrain, and native enemy AI",
 	},
 	{
 		.id = "ottomatic.clown",
+		.actorRequirements = &(const PangeaScriptNativeActorRequirements){SKELETON_TYPE_CLOWN, LEVEL_NUM_CLOUD},
 		.nativeType = 78,
 		.category = "enemy",
 		.dependencySummary = "clown assets, terrain, and native enemy AI",
 	},
 	{
 		.id = "ottomatic.strongMan",
+		.actorRequirements = &(const PangeaScriptNativeActorRequirements){SKELETON_TYPE_STRONGMAN, LEVEL_NUM_CLOUD},
 		.nativeType = 81,
 		.category = "enemy",
 		.dependencySummary = "strongman assets, terrain, and native enemy AI",
 	},
 	{
 		.id = "ottomatic.jawsBot",
+		.actorRequirements = &(const PangeaScriptNativeActorRequirements){-1, LEVEL_NUM_FIREICE},
 		.nativeType = 89,
 		.category = "enemy",
 		.dependencySummary = "Jaws-bot assets, terrain, and native enemy AI",
 	},
 	{
 		.id = "ottomatic.iceCube",
+		.actorRequirements = &(const PangeaScriptNativeActorRequirements){SKELETON_TYPE_ICECUBE, LEVEL_NUM_FIREICE},
 		.nativeType = 92,
 		.category = "enemy",
 		.dependencySummary = "ice-cube assets, terrain, and native enemy AI",
 	},
 	{
 		.id = "ottomatic.hammerBot",
+		.actorRequirements = &(const PangeaScriptNativeActorRequirements){-1, LEVEL_NUM_FIREICE},
 		.nativeType = 93,
 		.category = "enemy",
 		.dependencySummary = "hammer-bot assets, terrain, and native enemy AI",
 	},
 	{
 		.id = "ottomatic.drillBot",
+		.actorRequirements = &(const PangeaScriptNativeActorRequirements){-1, LEVEL_NUM_FIREICE},
 		.nativeType = 94,
 		.category = "enemy",
 		.dependencySummary = "drill-bot assets, terrain, and native enemy AI",
 	},
 	{
 		.id = "ottomatic.swingerBot",
+		.actorRequirements = &(const PangeaScriptNativeActorRequirements){-1, LEVEL_NUM_FIREICE},
 		.nativeType = 95,
 		.category = "enemy",
 		.dependencySummary = "swinger-bot assets, terrain, and native enemy AI",
@@ -386,6 +406,11 @@ static PangeaScriptStatus OttoSpawnNativeItem(const char* id, float x, float y, 
 	return PANGEA_SCRIPT_OK;
 }
 
+static bool ScriptSkeletonLoaded(int type)
+{
+	return type>=0 && type<MAX_SKELETON_TYPES && IsLoadedSkeletonAnimationValid(type,0);
+}
+
 static PangeaScriptFrameContext gCurrentFrameContext;
 
 static void MoveScriptedSplineObject(ObjNode* object)
@@ -453,9 +478,23 @@ static void OttoScript_ReleaseCustomAssets(void)
 	}
 }
 
+static void UpdateScriptedPlatformVelocity(ObjNode* node, OGLPoint3D previousPosition, float seconds)
+{
+	if (!(node->CType & CTYPE_MPLATFORM))
+		return;
+	gDelta = (OGLVector3D){0};
+	if (isfinite(seconds) && seconds > 0.0f)
+		gDelta = (OGLVector3D){(gCoord.x - previousPosition.x) / seconds,
+			(gCoord.y - previousPosition.y) / seconds, (gCoord.z - previousPosition.z) / seconds};
+	node->Delta = gDelta;
+}
+
 static void MoveScriptedCustomObject(ObjNode* theNode)
 {
+	OGLPoint3D previousPosition = theNode->Coord;
 	GetObjectInfo(theNode);
+	if (theNode->TerrainItemPtr && TrackTerrainItem(theNode))
+		theNode->ScriptDeleteRequested = true;
 	if (!theNode->ScriptDeleteRequested)
 		OttoScript_RunObjectFrame(theNode, true);
 	if (theNode->ScriptDeleteRequested)
@@ -485,6 +524,7 @@ static void MoveScriptedCustomObject(ObjNode* theNode)
 			(void) PangeaScript_CallObjectEvent(handle, &gCurrentFrameContext, "animationComplete");
 		theNode->ScriptAnimationCompletionSent = true;
 	}
+	UpdateScriptedPlatformVelocity(theNode, previousPosition, gCurrentFrameContext.deltaSeconds);
 	UpdateObject(theNode);
 	OttoScript_ApplyObjectVisualOffset(theNode);
 }
@@ -510,11 +550,13 @@ static bool MakeDataAssetPath(const char* source, char* destination, size_t capa
 	return true;
 }
 
-static bool IsSafeCustomAsset(const FSSpec* spec)
+static bool IsSafeCustomAsset(const FSSpec* spec, bool resourceFork)
 {
 	short refNum;
 	long size;
-	if (!spec || FSpOpenDF(spec, fsRdPerm, &refNum) != noErr) return false;
+	if (!spec) return false;
+	OSErr status = resourceFork ? FSpOpenRF(spec, fsRdPerm, &refNum) : FSpOpenDF(spec, fsRdPerm, &refNum);
+	if (status != noErr) return false;
 	Boolean valid = GetEOF(refNum, &size) == noErr && size > 0 && size <= 16 * 1024 * 1024;
 	FSClose(refNum);
 	return valid;
@@ -599,7 +641,7 @@ static int GetCustomSkeletonType(const PangeaScriptCustomObjectDefinition* defin
 	if (FSMakeFSSpec(gDataSpec.vRefNum, gDataSpec.parID, modelDataPath, &modelSpec) != noErr ||
 		FSMakeFSSpec(gDataSpec.vRefNum, gDataSpec.parID, skeletonDataPath, &skeletonSpec) != noErr)
 		return -1;
-	if (!IsSafeCustomAsset(&modelSpec) || !IsSafeCustomAsset(&skeletonSpec))
+	if (!IsSafeCustomAsset(&modelSpec, false) || !IsSafeCustomAsset(&skeletonSpec, true))
 		return -1;
 
 	for (int i = 0; i < SKELETON_TYPE_SCRIPT_CUSTOM_COUNT; i++)
@@ -640,6 +682,34 @@ static int ResolveDisplayGroup(const PangeaScriptCustomObjectDefinition* definit
 	return -1;
 }
 
+static Boolean HurtScriptedEnemy(ObjNode* node, float damage)
+{
+	if (!node || node->CType == INVALID_NODE_FLAG || node->ScriptDeleteRequested ||
+		!isfinite(damage) || damage < 0.0f)
+		return false;
+	node->Health = fmaxf(0.0f, node->Health - damage);
+	if (node->Health <= 0.0f)
+	{
+		node->ScriptDeleteRequested = true;
+		node->CType = 0;
+		PangeaScriptObjectHandle handle = {node->ScriptObjectID, node->ScriptObjectGeneration};
+		if (PangeaScript_ObjectExists(handle))
+			(void) PangeaScript_ApplyObjectLifecycle(handle, &gCurrentFrameContext, PANGEA_SCRIPT_OBJECT_DESTROY);
+		node->ScriptStreamOutSent = true;
+		return true;
+	}
+	return false;
+}
+
+static Boolean ScriptedEnemyHitByWeapon(ObjNode* weapon, ObjNode* enemy,
+	OGLPoint3D* where, OGLVector3D* delta)
+{
+	(void) where;
+	(void) delta;
+	HurtScriptedEnemy(enemy, weapon ? weapon->Damage : 1.0f);
+	return true;
+}
+
 static void ApplyScriptedCollision(ObjNode* object, const PangeaScriptCustomObjectDefinition* definition)
 {
 	PangeaScriptCollisionPreset preset = definition->collisionPreset;
@@ -665,7 +735,13 @@ static void ApplyScriptedCollision(ObjNode* object, const PangeaScriptCustomObje
 			object->Kind = TRIGTYPE_SCRIPTED;
 			object->TriggerSides = ALL_SOLID_SIDES;
 			break;
-		case PANGEA_SCRIPT_COLLISION_ENEMY: object->CType = CTYPE_ENEMY | CTYPE_HURTENEMY; break;
+		case PANGEA_SCRIPT_COLLISION_ENEMY:
+			object->CType = CTYPE_ENEMY | CTYPE_HURTENEMY | CTYPE_HURTME;
+			object->Health = 1.0f;
+			object->HurtCallback = HurtScriptedEnemy;
+			for (int i = 0; i < NUM_WEAPON_TYPES; i++)
+				object->HitByWeaponHandler[i] = ScriptedEnemyHitByWeapon;
+			break;
 		case PANGEA_SCRIPT_COLLISION_PLATFORM: object->CType = CTYPE_MPLATFORM | CTYPE_MISC; break;
 		case PANGEA_SCRIPT_COLLISION_SOLID_BOX: object->CType = CTYPE_MISC; break;
 		case PANGEA_SCRIPT_COLLISION_NONE: break;
@@ -698,8 +774,22 @@ void OttoScript_OnAnimationEvent(ObjNode* node, int eventValue)
 	}
 }
 
+#include "ScriptNativeActor.inc"
+
 static ObjNode* MakeScriptedVisual(const PangeaScriptCustomObjectDefinition* definition, float x, float y, float z)
 {
+	if (definition->visualKind == PANGEA_SCRIPT_VISUAL_NONE)
+	{
+		gNewObjectDefinition = (NewObjectDefinitionType)
+		{
+			.genre = CUSTOM_GENRE,
+			.coord = {x, y, z},
+			.slot = definition->slot,
+			.moveCall = MoveScriptedCustomObject,
+			.scale = definition->scale,
+		};
+		return MakeNewObject(&gNewObjectDefinition);
+	}
 	if (definition->visualKind == PANGEA_SCRIPT_VISUAL_NATIVE_DISPLAY_GROUP ||
 		definition->visualKind == PANGEA_SCRIPT_VISUAL_CUSTOM_DISPLAY_GROUP)
 	{
@@ -729,7 +819,8 @@ static ObjNode* MakeScriptedVisual(const PangeaScriptCustomObjectDefinition* def
 			: definition->skeletonType;
 		int initialAnimation = ResolveInitialAnimation(definition);
 		if (skeletonType < 0 || skeletonType >= MAX_SKELETON_TYPES ||
-			initialAnimation < 0 || !gBG3DContainerList[MODEL_GROUP_SKELETONBASE + skeletonType])
+			!IsLoadedSkeletonAnimationValid(skeletonType, initialAnimation) ||
+			!gBG3DContainerList[MODEL_GROUP_SKELETONBASE + skeletonType])
 			return NULL;
 
 		gNewObjectDefinition = (NewObjectDefinitionType)
@@ -761,22 +852,40 @@ static PangeaScriptStatus SpawnScriptedObject(const char* id, float x, float y, 
 	if (!definition)
 		return PANGEA_SCRIPT_INCOMPATIBLE_ITEM;
 
-	object = MakeScriptedVisual(definition, x, y, z);
+	if (definition->visualKind == PANGEA_SCRIPT_VISUAL_NATIVE_ACTOR)
+	{
+		PangeaScriptStatus status = SpawnNativeActorVisual(definition, x, y, z, &object);
+		if (status != PANGEA_SCRIPT_OK) return status;
+	}
+	else
+		object = MakeScriptedVisual(definition, x, y, z);
 	if (!object)
 		return PANGEA_SCRIPT_RUNTIME_ERROR;
 
-	ApplyScriptedCollision(object, definition);
+	char objectType[96];
+	bool nativeActor = definition->visualKind == PANGEA_SCRIPT_VISUAL_NATIVE_ACTOR;
+	if (nativeActor)
+	{
+		const PangeaScriptNativeItem* native = FindNativeActor(definition->nativeSpawnId);
+		snprintf(objectType, sizeof(objectType), "%s", native ? native->id : definition->nativeSpawnId);
+	}
+	else
+	{
+		snprintf(objectType, sizeof(objectType), "%s", definition->id);
+		ApplyScriptedCollision(object, definition);
+	}
 	snprintf(object->ScriptDefinitionID, sizeof(object->ScriptDefinitionID), "%s", definition->id);
 	OttoScript_RegisterObjectNode(
 		object,
-		definition->id,
+		objectType,
 		PANGEA_SCRIPT_CAPABILITY_FULL,
-		tags,
-		1);
+		nativeActor ? (const char*[]){"enemy", "customObject"} : tags,
+		nativeActor ? 2 : 1);
 
 	if (object->ScriptObjectID <= 0)
 	{
-		DeleteObject(object);
+		if (nativeActor) DeleteEnemy(object);
+		else DeleteObject(object);
 		return PANGEA_SCRIPT_RUNTIME_ERROR;
 	}
 
@@ -1029,6 +1138,9 @@ static bool OttoObjectSetHealth(void* nativeObject, float health)
 	return true;
 }
 
+#define PANGEA_OBJECT_ALPHA ColorFilter.a
+#include "pangea_object_opacity.inc"
+
 static bool OttoObjectSetDamage(void* nativeObject, float damage)
 {
 	ObjNode* node = nativeObject;
@@ -1086,7 +1198,10 @@ static bool OttoObjectGetAnimationFrame(void* nativeObject, int* outFrame)
 static bool OttoObjectSetAnimation(void* nativeObject, int animation, float speed, float blendSeconds)
 {
 	ObjNode* node = (ObjNode*) nativeObject;
-	if (!node || !node->Skeleton || animation < 0 || animation >= node->Skeleton->skeletonDefinition->NumAnims)
+	if (!node || !node->Skeleton || !node->Skeleton->skeletonDefinition ||
+		animation < 0 || animation >= node->Skeleton->skeletonDefinition->NumAnims ||
+		!isfinite(speed) || speed < 0.0f || !isfinite(blendSeconds) || blendSeconds < 0.0f ||
+		(blendSeconds > 0.0f && !isfinite(1.0f / blendSeconds)))
 		return false;
 	if (blendSeconds > 0.0f)
 		MorphToSkeletonAnim(node->Skeleton, animation, 1.0f / blendSeconds);
@@ -1135,7 +1250,7 @@ static bool OttoObjectDelete(void* nativeObject)
 	PangeaScriptObjectHandle handle = { node->ScriptObjectID, node->ScriptObjectGeneration };
 	(void) PangeaScript_ApplyObjectLifecycle(handle, &gCurrentFrameContext, PANGEA_SCRIPT_OBJECT_DESTROY);
 	OttoScript_UnregisterObjectNode(node);
-	DeleteObject(node);
+	OttoScript_DeleteObject(node);
 	return true;
 }
 
@@ -1198,6 +1313,9 @@ static const PangeaScriptObjectOps kOttoObjectNodeOps =
 	.setCollisionEnabled = OttoObjectSetCollisionEnabled,
 	.setActive = OttoObjectSetActive,
 	.setHealth = OttoObjectSetHealth,
+	.setOpacity = ScriptServiceSetOpacity,
+	.getOpacity = ScriptServiceGetOpacity,
+	.getAnimationCount = ScriptServiceGetAnimationCount,
 	.setDamage = OttoObjectSetDamage,
 	.deleteObject = OttoObjectDelete,
 };
@@ -1275,6 +1393,7 @@ static bool GetScriptPlayer(int playerNum, PangeaScriptPlayerSnapshot* outPlayer
 	if (playerNum != 0 || !outPlayer || !gPlayerInfo.objNode) return false;
 	*outPlayer = (PangeaScriptPlayerSnapshot){.position = {gPlayerInfo.coord.x, gPlayerInfo.coord.y, gPlayerInfo.coord.z}, .velocity = {gPlayerInfo.objNode->Delta.x, gPlayerInfo.objNode->Delta.y, gPlayerInfo.objNode->Delta.z}, .hasVelocity = true, .grounded = (gPlayerInfo.objNode->StatusBits & STATUS_BIT_ONGROUND) != 0, .hasGroundedState = true, .collisionEnabled = gPlayerInfo.objNode->CType != 0 && (gPlayerInfo.objNode->StatusBits & STATUS_BIT_NOCOLLISION) == 0, .hasCollisionEnabled = true, .health = gPlayerInfo.health, .hasHealth = true, .fuel = gPlayerInfo.fuel, .hasFuelState = true, .score = (int64_t) gScore, .hasScore = true, .lives = gPlayerInfo.lives, .hasLives = true, .activeWeapon = gPlayerInfo.currentWeaponType, .hasWeaponState = true, .invulnerable = gPlayerInfo.objNode->InvincibleTimer > 0.0f, .hasInvulnerabilityState = true, .dead = gPlayerIsDead, .hasDeathState = true, .active = true};
 	outPlayer->weaponCharge = gPlayerInfo.superNovaCharge;
+	outPlayer->object = (PangeaScriptObjectHandle){gPlayerInfo.objNode->ScriptObjectID, gPlayerInfo.objNode->ScriptObjectGeneration};
 	outPlayer->hasWeaponChargeState = true;
 	outPlayer->giant = gPlayerInfo.giantTimer > 0.0f;
 	outPlayer->giantTimeRemaining = gPlayerInfo.giantTimer;
@@ -1495,11 +1614,19 @@ static const PangeaScriptCollisionCategory kOttoCollisionCategories[] =
 #include "ScriptGameplayState.inc"
 #include "ScriptNativeActions.inc"
 
+#define PANGEA_SCRIPT_TERRAIN_READY (gMapYCoords && gMapSplitMode)
+#define PANGEA_SCRIPT_TERRAIN_HEIGHT(row,col) gMapYCoords[row][col]
+#define PANGEA_SCRIPT_TERRAIN_BACKWARD(row,col) (gMapSplitMode[row][col] == SPLIT_BACKWARD)
+#define PANGEA_SCRIPT_FENCE_NUB(fence,nub) ((PangeaScriptVector3){fence->nubList[nub].x,fence->nubList[nub].y,fence->nubList[nub].z})
+#include "pangea_native_world_geometry.inc"
+
 static const PangeaScriptGameplayOps kOttoGameplayOps =
 {
 	.getInput = GetScriptInput,
 	.sampleTerrain = SampleScriptTerrain,
 	.overlapBox = ScriptOverlapBox,
+	.visitGeometry = ScriptVisitWorldGeometry,
+	.geometrySurfaces = (1u << PANGEA_SCRIPT_SURFACE_TERRAIN) | (1u << PANGEA_SCRIPT_SURFACE_FENCE),
 	.collisionCategories = kOttoCollisionCategories,
 	.collisionCategoryCount = sizeof(kOttoCollisionCategories) / sizeof(kOttoCollisionCategories[0]),
 	.getState = GetOttoGameplayState,
@@ -1524,6 +1651,8 @@ void OttoScript_Init(void)
 		.gameId = "OttoMatic-Android",
 		.gameName = "Otto Matic",
 		.spawnNative = OttoSpawnNativeItem,
+		.hasNativeConstructor = OttoHasNativeConstructor,
+		.isSkeletonLoaded = ScriptSkeletonLoaded,
 		.spawnScripted = SpawnScriptedObject,
 		.getPlayerCount = GetScriptPlayerCount,
 		.getPlayer = GetScriptPlayer,
@@ -1813,7 +1942,9 @@ Boolean OttoScript_OnTerrainItem(TerrainItemEntryType* itemPtr, int levelNum, in
 
 	PangeaScriptStatus status = PangeaScript_CallTerrainItemHook(&context);
 	LogScriptStatus("onTerrainItem", status);
-	return context.handled && context.markInUse;
+	if (context.handled && context.markInUse)
+		itemPtr->flags |= ITEM_FLAGS_INUSE;
+	return context.handled;
 }
 
 Boolean OttoScript_OnSplineItem(SplineItemType* itemPtr, int levelNum, int splineNum)
@@ -1840,7 +1971,9 @@ Boolean OttoScript_OnSplineItem(SplineItemType* itemPtr, int levelNum, int splin
 
 	PangeaScriptStatus status = PangeaScript_CallSplineItemHook(&context);
 	LogScriptStatus("onSplineItem", status);
-	return context.handled && context.markInUse;
+	if (context.handled && context.markInUse)
+		itemPtr->flags |= ITEM_FLAGS_INUSE;
+	return context.handled;
 }
 
 Boolean OttoScript_TryReplaceSplineItem(SplineItemType* itemPtr, int splineNum, int itemIndex)
@@ -1938,7 +2071,7 @@ void OttoScript_RegisterObjectNode(ObjNode* theNode, const char* objectType, Pan
 	if (!theNode)
 		return;
 
-	if (theNode->ScriptObjectID > 0)
+	if (theNode->ScriptObjectID > 0 && !theNode->ScriptDefinitionID[0])
 		return;
 
 	registration = (PangeaScriptObjectRegistration)
@@ -1946,6 +2079,7 @@ void OttoScript_RegisterObjectNode(ObjNode* theNode, const char* objectType, Pan
 		.nativeObject = theNode,
 		.ops = &kOttoObjectNodeOps,
 		.objectType = objectType,
+		.definitionId = theNode->ScriptDefinitionID,
 		.tags = tags,
 		.tagCount = tagCount,
 		.capabilityLevel = capabilityLevel,
@@ -2011,10 +2145,42 @@ void OttoScript_OnObjectDeleted(ObjNode* theNode)
 	}
 }
 
+static bool IsNativeActorVariant(const ObjNode* node)
+{
+	if (!node || !node->ScriptDefinitionID[0]) return false;
+	const PangeaScriptCustomObjectDefinition* definition = PangeaScript_GetCustomObjectDefinition(node->ScriptDefinitionID);
+	return definition && definition->visualKind == PANGEA_SCRIPT_VISUAL_NATIVE_ACTOR;
+}
+
+void OttoScript_DeleteObject(ObjNode* node)
+{
+	if (node && node->NativeEnemy) DeleteEnemy(node);
+	else DeleteObject(node);
+}
+
 bool OttoScript_UsesControllerOverride(ObjNode* node)
 {
-	return node && !OttoScript_IsNativeDelegated(node) && node->CType != INVALID_NODE_FLAG && !node->ScriptDefinitionID[0] &&
+	return node && !OttoScript_IsNativeDelegated(node) && node->CType != INVALID_NODE_FLAG &&
+		(!node->ScriptDefinitionID[0] || IsNativeActorVariant(node)) &&
 		PangeaScript_ObjectIsScriptControlled((PangeaScriptObjectHandle){node->ScriptObjectID, node->ScriptObjectGeneration});
+}
+
+void OttoScript_RunNativeVariantFrame(PangeaScriptObjectHandle handle)
+{
+	void* nativeObject = NULL;
+	if (handle.id <= 0 || handle.generation == 0 || !PangeaScript_ObjectExists(handle)) return;
+	if (!PangeaScript_GetObjectNativeObject(handle, &nativeObject) || !nativeObject) return;
+	ObjNode* node = nativeObject;
+	if (!IsNativeActorVariant(node) || node->CType == INVALID_NODE_FLAG || node->ScriptDeleteRequested) return;
+	OttoScript_RunObjectFrame(node, false);
+	if (node->ScriptDeleteRequested)
+	{
+		OttoScript_DeleteObject(node);
+		return;
+	}
+	UpdateObjectTransforms(node);
+	OttoScript_UpdateNativeCarryPose(node);
+	OttoScript_ApplyObjectVisualOffset(node);
 }
 
 void OttoScript_RunObjectFrame(ObjNode* theNode, Boolean usesGlobals)
@@ -2197,12 +2363,14 @@ Boolean OttoScript_OnDamage(ObjNode* source, float damage, int cause, float* out
 	return result.hasApplyDamage ? result.applyDamage : true;
 }
 
-Boolean OttoScript_OnWeaponHit(ObjNode* weapon, ObjNode* target, float damage, float* outDamage, Boolean* outDestroyTarget)
+static Boolean OttoScript_OnWeaponHitDetailed(ObjNode* weapon, ObjNode* target, float damage,
+	float* outDamage, Boolean* outDestroyTarget, bool* outHasDamage)
 {
 	PangeaScriptWeaponHitContext context;
 	PangeaScriptWeaponHitResult result = {0};
 	PangeaScriptStatus status;
 	gOttoLastWeaponHitScoreDelta = INT_MIN;
+	if (outHasDamage) *outHasDamage = false;
 	if (!outDamage || !outDestroyTarget)
 		return true;
 	*outDamage = damage;
@@ -2216,6 +2384,7 @@ Boolean OttoScript_OnWeaponHit(ObjNode* weapon, ObjNode* target, float damage, f
 		.targetFlags = target ? target->StatusBits : 0,
 		.damage = damage,
 		.weaponId = "ottomatic.projectile",
+		.attackKind = weapon && weapon->Kind==WEAPON_TYPE_FIST ? "melee" : weapon && weapon->Kind==WEAPON_TYPE_SUPERNOVA ? "area" : "projectile",
 		.weapon = {0},
 		.target = {0},
 		.position = target ? (PangeaScriptVector3){target->Coord.x, target->Coord.y, target->Coord.z} : (PangeaScriptVector3){0},
@@ -2249,7 +2418,44 @@ Boolean OttoScript_OnWeaponHit(ObjNode* weapon, ObjNode* target, float damage, f
 	}
 	*outDamage = result.damage;
 	*outDestroyTarget = result.destroyTarget;
+	if (outHasDamage) *outHasDamage = result.hasDamage;
+	if (target && target->ScriptDefinitionID[0] && target->HurtCallback == HurtScriptedEnemy && (target->CType & CTYPE_ENEMY) &&
+		PangeaScript_ObjectIsScriptControlled((PangeaScriptObjectHandle){target->ScriptObjectID, target->ScriptObjectGeneration}) &&
+		(!result.hasApplyDamage || result.applyDamage) && !result.destroyTarget)
+		(void) HurtScriptedEnemy(target, result.damage);
 	return result.hasApplyDamage ? result.applyDamage : true;
+}
+
+Boolean OttoScript_OnWeaponHit(ObjNode* weapon, ObjNode* target, float damage,
+	float* outDamage, Boolean* outDestroyTarget)
+{
+	return OttoScript_OnWeaponHitDetailed(weapon, target, damage, outDamage, outDestroyTarget, NULL);
+}
+
+Boolean OttoScript_AllowMeleeDamage(ObjNode* target, int weaponType, float damage)
+{
+	ObjNode weapon = {0};
+	Boolean destroyTarget = false;
+	bool hasDamage = false;
+	weapon.Kind = weaponType;
+	weapon.Damage = damage;
+	Boolean applyDamage = OttoScript_OnWeaponHitDetailed(&weapon, target, damage, &damage, &destroyTarget, &hasDamage);
+	if (target->CType == INVALID_NODE_FLAG) return false;
+	if (destroyTarget)
+	{
+		OttoScript_DeleteObject(target);
+		return false;
+	}
+	if (!applyDamage) return false;
+	if (target->HurtCallback == HurtScriptedEnemy && target->ScriptDefinitionID[0] &&
+		PangeaScript_ObjectIsScriptControlled((PangeaScriptObjectHandle){target->ScriptObjectID, target->ScriptObjectGeneration}))
+		return false;
+	if (hasDamage)
+	{
+		if (damage > 0.0f && target->HurtCallback) (void) target->HurtCallback(target, damage);
+		return false;
+	}
+	return true;
 }
 
 Boolean OttoScript_OnPickupCollected(ObjNode* pickup, ObjNode* player, int pickupType, float amount, const char* pickupId)
@@ -2392,5 +2598,10 @@ void OttoScript_ApplyHumanVisualOffset(ObjNode* human)
 {
 	OttoScript_ApplyObjectVisualOffset(human);
 }
+
+#include "ScriptCustomObjectProbe.inc"
+#include "ScriptPlatformProbe.inc"
+#include "ScriptInteractionProbe.inc"
+#include "ScriptEnemyOwnershipProbe.inc"
 
 #endif

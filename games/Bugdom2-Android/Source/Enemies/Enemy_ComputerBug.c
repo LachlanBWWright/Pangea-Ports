@@ -101,12 +101,12 @@ Boolean AddEnemy_ComputerBug(TerrainItemEntryType *itemPtr, float x, float z)
 {
 ObjNode	*newObj;
 
-	if (gNumEnemies >= gMaxEnemies)								// keep from getting absurd
+	if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemies >= gMaxEnemies)								// keep from getting absurd
 		return(false);
 
 	if (!(itemPtr->parm[3] & 1))								// see if always add
 	{
-		if (gNumEnemyOfKind[ENEMY_KIND_COMPUTERBUG] >= MAX_COMPUTERBUGS)
+		if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemyOfKind[ENEMY_KIND_COMPUTERBUG] >= MAX_COMPUTERBUGS)
 			return(false);
 	}
 
@@ -634,7 +634,7 @@ static void SeeIfDropVirus(ObjNode *enemy)
 {
 float	dist;
 
-	if (gNumViri >= MAX_VIRI)
+	if (PANGEA_ENABLE_ENEMY_LIMITS && gNumViri >= MAX_VIRI)
 		return;
 
 				/* SEE IF IN RANGE */
@@ -684,7 +684,7 @@ static void MakeVirus(OGLPoint3D *where, OGLVector3D *delta, float scale)
 ObjNode	*newObj;
 int		i;
 
-	if (gNumViri >= MAX_VIRI)									// make sure don't overload
+	if (PANGEA_ENABLE_ENEMY_LIMITS && gNumViri >= MAX_VIRI)									// make sure don't overload
 		return;
 
 	gNewObjectDefinition.group 		= GetBugdom2ItemModelGroup(CLOSET_ObjType_Virus);

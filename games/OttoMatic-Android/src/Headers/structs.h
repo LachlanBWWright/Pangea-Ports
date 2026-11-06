@@ -314,6 +314,7 @@ struct ObjNode
 	uint32_t		ScriptSuspendedStatusBits;
 	Boolean			ScriptDeleteRequested;
 	Boolean			ScriptStreamOutSent;
+	Boolean			NativeEnemy;
 	
 	float			Health;				// health 0..1
 	float			Damage;				// damage

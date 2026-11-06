@@ -2,6 +2,8 @@
 #include "pangea_presentation.h"
 #include "pangea_script_contract.h"
 #include "pangea_script_backend.h"
+#include "pangea_script_native_cost.h"
+#include "pangea_script_trace.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -22,14 +24,14 @@
 #define PANGEA_SCRIPT_MAX_REMAPS 64
 #define PANGEA_SCRIPT_MAX_LEVEL_SETTINGS 64
 #define PANGEA_SCRIPT_MAX_ASSET_DEPENDENCIES 64
-#define PANGEA_SCRIPT_MAX_NATIVE_ITEMS 128
+#define PANGEA_SCRIPT_MAX_NATIVE_ITEMS 256
 #define PANGEA_SCRIPT_NATIVE_ID_CAPACITY 96
 #define PANGEA_SCRIPT_NATIVE_CATEGORY_CAPACITY 32
 #define PANGEA_SCRIPT_NATIVE_DEPENDENCY_CAPACITY 260
 #define PANGEA_SCRIPT_MAX_CUSTOM_OBJECTS 64
 #define PANGEA_SCRIPT_MAX_TERRAIN_REPLACEMENTS 128
 #define PANGEA_SCRIPT_MAX_MAP_REPLACEMENTS 128
-#define PANGEA_SCRIPT_MAX_OBJECTS 2048
+#define PANGEA_SCRIPT_MAX_OBJECTS PANGEA_SCRIPT_OBJECT_CAPACITY
 #define PANGEA_SCRIPT_MAX_OBJECT_TAGS 8
 #define PANGEA_SCRIPT_MAX_TRIGGER_CONTACTS 512
 #define PANGEA_SCRIPT_OBJECT_TYPE_CAPACITY 96
@@ -43,6 +45,7 @@ typedef struct RegisteredObject
 	bool enabled;
 	bool destroying;
 	bool scriptControlled;
+	bool scriptCreated;
 	bool attached;
 	bool attachmentOriginalControl;
 	PangeaScriptObjectHandle attachmentParent;
@@ -52,25 +55,101 @@ typedef struct RegisteredObject
 	void* nativeObject;
 	const PangeaScriptObjectOps* ops;
 	char objectTypeStorage[PANGEA_SCRIPT_OBJECT_TYPE_CAPACITY];
+	char definitionIdStorage[PANGEA_SCRIPT_OBJECT_TYPE_CAPACITY];
 	char tagStorage[PANGEA_SCRIPT_MAX_OBJECT_TAGS][PANGEA_SCRIPT_OBJECT_TAG_CAPACITY];
 	const char* objectType;
+	const char* definitionId;
 	const char* tags[PANGEA_SCRIPT_MAX_OBJECT_TAGS];
 	int tagCount;
 	PangeaScriptCapabilityLevel capabilityLevel;
 	PangeaScriptObjectSource source;
 	PangeaScriptObjectHandle owner;
 	bool hasOwner;
+	bool dead;
+	bool deathNotified;
+	bool kinematicVelocity;
+	PangeaScriptVector3 kinematicDelta;
+	const char* removalReason;
+	uint32_t controlToken;
+	bool controlOriginal;
+	bool controlHasOpacity;
+	float controlOpacity;
+	PangeaScriptObjectHandle controlOwner;
 } RegisteredObject;
+
+static PangeaScriptObjectNotice gObjectNotices[PANGEA_SCRIPT_MAX_OBJECTS * 2];
+static unsigned gNoticeRead, gNoticeWrite;
+static bool gNoticeOverflow;
+static const char* gRemovalReason;
+static PangeaScriptPlayerRelations gObservedRelations[64];
+static void observe_player_relations(void);
+
+static void queue_object_notice(PangeaScriptObjectHandle handle, bool death, const char* reason)
+{
+	unsigned capacity = sizeof(gObjectNotices) / sizeof(gObjectNotices[0]);
+	if (gNoticeWrite - gNoticeRead >= capacity) { gNoticeOverflow=true; return; }
+	gObjectNotices[gNoticeWrite++ % capacity] = (PangeaScriptObjectNotice){.object=handle, .death=death, .reason=reason};
+}
+
+void PangeaScript_NotifyInteraction(const char* event, int playerNum, PangeaScriptObjectHandle object)
+{
+	static const char* names[] = {"carried", "dropped", "delivered", "mounted", "dismounted"};
+	if (!event || playerNum < 0 || !object.id) return;
+	for (unsigned i = 0; i < sizeof(names)/sizeof(names[0]); i++)
+	{
+		if (strcmp(event, names[i])) continue;
+		if (playerNum < 64)
+		{
+			if (!strcmp(event,"carried")) gObservedRelations[playerNum].carried=object;
+			if (!strcmp(event,"dropped") || !strcmp(event,"delivered")) gObservedRelations[playerNum].carried=(PangeaScriptObjectHandle){0};
+			if (!strcmp(event,"mounted")) gObservedRelations[playerNum].mounted=object;
+			if (!strcmp(event,"dismounted")) gObservedRelations[playerNum].mounted=(PangeaScriptObjectHandle){0};
+		}
+		unsigned capacity = sizeof(gObjectNotices)/sizeof(gObjectNotices[0]);
+		if (gNoticeWrite-gNoticeRead < capacity)
+			gObjectNotices[gNoticeWrite++ % capacity] = (PangeaScriptObjectNotice){.object=object, .event=names[i], .playerNum=playerNum, .reason="native"};
+		else gNoticeOverflow=true;
+		return;
+	}
+}
+
+bool PangeaScript_PollObjectNotice(PangeaScriptObjectNotice* output)
+{
+	if (!output || gNoticeRead == gNoticeWrite) return false;
+	*output = gObjectNotices[gNoticeRead++ % (sizeof(gObjectNotices) / sizeof(gObjectNotices[0]))];
+	return true;
+}
+
+bool PangeaScript_HasObjectNotices(void)
+{
+	return gNoticeRead!=gNoticeWrite;
+}
+
+static void observe_object_death(PangeaScriptObjectHandle handle, RegisteredObject* object)
+{
+	if (!object->deathNotified && !strcmp(PangeaScript_GetObjectLifeState(handle), "dead"))
+	{
+		object->deathNotified = true;
+		queue_object_notice(handle, true, "killed");
+	}
+}
+
+static void apply_scripted_hit(const PangeaScriptWeaponHitContext* context, PangeaScriptWeaponHitResult* result);
 
 static PangeaScriptGameInfo gGameInfo;
 static char gStartupScriptPath[PANGEA_SCRIPT_PATH_CAPACITY];
+static char gActiveScriptPath[PANGEA_SCRIPT_PATH_CAPACITY];
+static bool gConfigLoaded;
 static char gConfigPath[PANGEA_SCRIPT_PATH_CAPACITY] = "Data/Scripts/config/levels.json";
 static char gLastError[PANGEA_SCRIPT_ERROR_CAPACITY];
 static char gLastRuntimeError[PANGEA_SCRIPT_ERROR_CAPACITY];
 static int gErrorCount;
+static int gCommandRejectionCount;
+static int gCallbackFailureCount;
 static PangeaScriptStatus gLastStatus = PANGEA_SCRIPT_NOT_ENABLED;
 static bool gInitialized;
 static bool gScriptLoaded;
+static bool gRetiringRuntime;
 static uint32_t gRuntimeFingerprint;
 static PangeaScriptBackend* gBackend;
 static ItemRemap gItemRemaps[PANGEA_SCRIPT_MAX_REMAPS];
@@ -80,6 +159,8 @@ static int gLevelSettingCount;
 static PangeaScriptAssetDependency gLevelAssetDependencies[PANGEA_SCRIPT_MAX_ASSET_DEPENDENCIES];
 static int gLevelAssetDependencyCount;
 static PangeaScriptNativeItem gNativeItems[PANGEA_SCRIPT_MAX_NATIVE_ITEMS];
+static PangeaScriptNativeActorRequirements gNativeActorRequirements[PANGEA_SCRIPT_MAX_NATIVE_ITEMS];
+static PangeaScriptNativeModelRequirement gNativeModelRequirements[PANGEA_SCRIPT_MAX_NATIVE_ITEMS][PANGEA_SCRIPT_MAX_NATIVE_MODEL_REQUIREMENTS];
 typedef struct NativeItemStrings
 {
 	char id[PANGEA_SCRIPT_NATIVE_ID_CAPACITY];
@@ -98,6 +179,7 @@ static int gMapReplacementCount;
 static PangeaScriptSplineReplacement gSplineReplacements[PANGEA_CONFIG_MAX_SPLINE_REPLACEMENTS];
 static int gSplineReplacementCount;
 static PangeaConfig gParsedConfig;
+static const PangeaConfig* gStagingConfig;
 static RegisteredObject gRegisteredObjects[PANGEA_SCRIPT_MAX_OBJECTS];
 static int gBudgetExceededCount;
 static int gHooksCalledCount;
@@ -112,19 +194,7 @@ static bool gHasLastFrameContext;
 static PangeaScriptObjectHandle gCurrentCallbackObject;
 static bool gHasCurrentCallbackObject;
 static PangeaScriptObjectFrameResult* gCurrentObjectFrameResult;
-static PangeaScriptCommandTrace gCommandTrace = {
-	.commandCount = 0,
-	.hash = 0x811c9dc5u,
-	.entryCount = 0,
-	.overflow = false
-};
-static PangeaScriptCommandTraceEntry gCommandTraceEntries[PANGEA_SCRIPT_COMMAND_TRACE_CAPACITY];
-static PangeaScriptLifecycleTrace gLifecycleTrace = {
-	.eventCount = 0,
-	.entryCount = 0,
-	.overflow = false
-};
-static PangeaScriptLifecycleTraceEntry gLifecycleTraceEntries[PANGEA_SCRIPT_LIFECYCLE_TRACE_CAPACITY];
+static void reset_level_config_objects(const PangeaScriptFrameContext* frame);
 
 typedef struct PangeaScriptDeferredDeletion
 {
@@ -284,7 +354,8 @@ static void clear_trigger_contacts_for_handle(PangeaScriptObjectHandle handle)
 	for (int i = 0; i < PANGEA_SCRIPT_MAX_TRIGGER_CONTACTS; i++)
 	{
 		PangeaScriptTriggerContact* contact = &gTriggerContacts[i];
-		if (contact->active && (same_object_handle(contact->self, handle) || same_object_handle(contact->other, handle)))
+		// Surviving triggers retire a deleted counterpart through triggerExit at expiry.
+		if (contact->active && same_object_handle(contact->self, handle))
 			contact->active = false;
 	}
 }
@@ -368,6 +439,7 @@ typedef struct ScriptedObjectState
 
 static ScriptedObjectState gScriptedObjects[PANGEA_SCRIPT_MAX_SCRIPTED_OBJECTS];
 static int gScriptedObjectCount;
+static void emit_native_inspector(const PangeaScriptFrameContext* context);
 
 static void clear_registered_object(RegisteredObject* object);
 static const PangeaScriptObjectOps kScriptedOps;
@@ -596,10 +668,12 @@ static const LevelSetting* find_level_setting(const char* key)
 	if (!key || !key[0])
 		return NULL;
 
-	for (int i = 0; i < gLevelSettingCount; i++)
+	const LevelSetting* settings = gStagingConfig ? gStagingConfig->level.levelSettings : gLevelSettings;
+	int count = gStagingConfig ? gStagingConfig->level.levelSettingCount : gLevelSettingCount;
+	for (int i = 0; i < count; i++)
 	{
-		if (strcmp(gLevelSettings[i].key, key) == 0)
-			return &gLevelSettings[i];
+		if (strcmp(settings[i].key, key) == 0)
+			return &settings[i];
 	}
 
 	return NULL;
@@ -615,14 +689,24 @@ static void clear_registered_object(RegisteredObject* object)
 	object->active = false;
 	object->enabled = false;
 	object->destroying = false;
+	object->scriptCreated = false;
+	object->scriptControlled = false;
 	object->nativeObject = NULL;
+	object->dead = false;
+	object->deathNotified = false;
+	object->kinematicVelocity = false;
+	object->kinematicDelta = (PangeaScriptVector3){0};
+	object->removalReason = NULL;
+	object->controlToken = 0;
 	object->ops = NULL;
 	object->source = (PangeaScriptObjectSource){0};
 	object->owner = (PangeaScriptObjectHandle){0};
 	object->hasOwner = false;
 	memset(object->objectTypeStorage, 0, sizeof(object->objectTypeStorage));
+	memset(object->definitionIdStorage, 0, sizeof(object->definitionIdStorage));
 	memset(object->tagStorage, 0, sizeof(object->tagStorage));
 	object->objectType = NULL;
+	object->definitionId = NULL;
 	object->tagCount = 0;
 	memset(object->tags, 0, sizeof(object->tags));
 	object->generation++;
@@ -703,13 +787,21 @@ static void configure_registered_object(RegisteredObject* object, const PangeaSc
 	object->nativeObject = registration->nativeObject;
 	object->ops = registration->ops;
 	if (!preserveSource)
+	{
 		object->source = (PangeaScriptObjectSource){0};
+		object->scriptCreated = false;
+	}
 	memset(object->objectTypeStorage, 0, sizeof(object->objectTypeStorage));
 	if (registration->objectType && copy_string(object->objectTypeStorage, sizeof(object->objectTypeStorage), registration->objectType))
 		object->objectType = object->objectTypeStorage;
 	else
 		object->objectType = NULL;
 	object->tagCount = registration->tagCount;
+	memset(object->definitionIdStorage, 0, sizeof(object->definitionIdStorage));
+	object->definitionId = NULL;
+	if (registration->definitionId && copy_string(object->definitionIdStorage,
+		sizeof(object->definitionIdStorage), registration->definitionId))
+		object->definitionId = object->definitionIdStorage;
 	if (registration->capabilityLevel == PANGEA_SCRIPT_CAPABILITY_DEFAULT)
 	{
 		object->capabilityLevel = PANGEA_SCRIPT_CAPABILITY_FULL;
@@ -733,16 +825,18 @@ static void assign_spawned_object_owner(PangeaScriptObjectHandle handle)
 {
 	RegisteredObject* child;
 	RegisteredObject* owner;
+	PangeaScriptObjectHandle ownerHandle = gCurrentCallbackObject;
+	bool hasOwnerScope = PangeaScriptBackend_GetCallbackOwner(gBackend, &ownerHandle);
 
-	if (!gHasCurrentCallbackObject)
+	if (!hasOwnerScope && !gHasCurrentCallbackObject)
 		return;
 
 	child = resolve_registered_object(handle);
-	owner = resolve_registered_object(gCurrentCallbackObject);
+	owner = resolve_registered_object(ownerHandle);
 	if (!child || !owner || child == owner)
 		return;
 
-	child->owner = gCurrentCallbackObject;
+	child->owner = ownerHandle;
 	child->hasOwner = true;
 }
 
@@ -769,7 +863,11 @@ static void cleanup_owned_children(PangeaScriptObjectHandle ownerHandle)
 	}
 
 	for (int i = 0; i < childCount; i++)
-		(void)PangeaScript_ApplyObjectLifecycle(children[i], &frameContext, PANGEA_SCRIPT_OBJECT_DESTROY);
+	{
+		if (!PangeaScript_ObjectExists(children[i])) continue;
+		if (!PangeaScript_DeleteObject(children[i]) && PangeaScript_ObjectExists(children[i]))
+			(void)PangeaScript_ApplyObjectLifecycle(children[i], &frameContext, PANGEA_SCRIPT_OBJECT_DESTROY);
+	}
 }
 
 static void set_error(PangeaScriptStatus status, const char* message)
@@ -778,20 +876,10 @@ static void set_error(PangeaScriptStatus status, const char* message)
 	if (status != PANGEA_SCRIPT_OK && status != PANGEA_SCRIPT_FILE_NOT_FOUND)
 	{
 		gErrorCount++;
-		gConsecutiveHookFailures++;
 		if (status == PANGEA_SCRIPT_BUDGET_EXCEEDED)
 		{
 			gBudgetExceededCount++;
 		}
-		if (gConsecutiveHookFailures >= 5)
-		{
-			gScriptsDisabled = true;
-			PangeaScript_Log(PANGEA_LOG_ERROR, "Native", "Disabling scripting host: exceeded maximum consecutive hook failures (5)");
-		}
-	}
-	else
-	{
-		gConsecutiveHookFailures = 0;
 	}
 
 	if (!message)
@@ -809,23 +897,31 @@ static void set_error(PangeaScriptStatus status, const char* message)
 
 static void set_diagnostic_error(PangeaScriptStatus status, const char* message)
 {
-	gLastStatus = status;
-	if (status != PANGEA_SCRIPT_OK && status != PANGEA_SCRIPT_FILE_NOT_FOUND)
-		gErrorCount++;
-	if (!message)
-		return;
-	if (status != PANGEA_SCRIPT_OK && message[0])
-		snprintf(gLastRuntimeError, sizeof(gLastRuntimeError), "%s", message);
-	if (status == PANGEA_SCRIPT_OK && message[0] == '\0')
-	{
-		gLastError[0] = '\0';
-		return;
-	}
-	snprintf(gLastError, sizeof(gLastError), "%s", message);
+	set_error(status, message);
 }
 
 static void set_backend_error(PangeaScriptStatus status, const char* message)
 {
+	if (status == PANGEA_SCRIPT_OK)
+	{
+		if (PangeaScriptBackend_LastHookExecuted(gBackend))
+			gConsecutiveHookFailures = 0;
+		return;
+	}
+	gCallbackFailureCount++;
+	/* Frame throttling must not disable every object sharing the exhausted quota. */
+	if (status == PANGEA_SCRIPT_BUDGET_EXCEEDED && message &&
+		strstr(message, "aggregate frame instruction budget"))
+	{
+		set_diagnostic_error(status, message);
+		return;
+	}
+	gConsecutiveHookFailures++;
+	if (gConsecutiveHookFailures >= 5)
+	{
+		gScriptsDisabled = true;
+		PangeaScript_Log(PANGEA_LOG_ERROR, "Native", "Disabling scripting host: exceeded maximum consecutive hook failures (5)");
+	}
 	if (message && message[0])
 		set_error(status, message);
 	else if (status == PANGEA_SCRIPT_RUNTIME_ERROR)
@@ -840,20 +936,6 @@ static PangeaScriptStatus reject_networked_execution(void)
 		return PANGEA_SCRIPT_OK;
 	set_error(PANGEA_SCRIPT_RUNTIME_ERROR, "Networked scripting is disabled until authority and deterministic synchronization are available");
 	return PANGEA_SCRIPT_RUNTIME_ERROR;
-}
-
-static void trace_hash_byte(unsigned char byte)
-{
-	gCommandTrace.hash = (gCommandTrace.hash ^ byte) * 0x01000193u;
-}
-
-static void trace_hash_u32(uint32_t value)
-{
-	for (int byte = 0; byte < 4; byte++)
-	{
-		trace_hash_byte((unsigned char)(value & 0xffu));
-		value >>= 8;
-	}
 }
 
 static const char* command_application_phase(const char* commandId)
@@ -900,75 +982,27 @@ static const char* lifecycle_application_phase(const char* eventId)
 
 static void record_command(const char* commandId, PangeaScriptObjectHandle handle, PangeaScriptStatus status)
 {
-	const char* applicationPhase = command_application_phase(commandId);
-	uint32_t order = gCommandTrace.commandCount;
-	if (gCommandTrace.commandCount == UINT32_MAX)
-	{
-		gCommandTrace.overflow = true;
-		return;
-	}
-
-	gCommandTrace.commandCount++;
-	if (gCommandTrace.entryCount < PANGEA_SCRIPT_COMMAND_TRACE_CAPACITY)
-	{
-		PangeaScriptCommandTraceEntry* entry = &gCommandTraceEntries[gCommandTrace.entryCount];
-		snprintf(entry->commandId, sizeof(entry->commandId), "%s", commandId ? commandId : "");
-		snprintf(entry->applicationPhase, sizeof(entry->applicationPhase), "%s", applicationPhase);
-		entry->order = order;
-		entry->target = handle;
-		entry->status = status;
-		gCommandTrace.entryCount++;
-	}
-	else
-	{
-		gCommandTrace.overflow = true;
-	}
-	trace_hash_byte(0x01u);
-	if (commandId)
-	{
-		for (const unsigned char* cursor = (const unsigned char*)commandId; *cursor; cursor++)
-			trace_hash_byte(*cursor);
-	}
-	trace_hash_byte(0x00u);
-	for (const unsigned char* cursor = (const unsigned char*)applicationPhase; *cursor; cursor++)
-		trace_hash_byte(*cursor);
-	trace_hash_byte(0x00u);
-	trace_hash_u32(order);
-	trace_hash_u32((uint32_t)handle.id);
-	trace_hash_u32(handle.generation);
-	trace_hash_u32((uint32_t)status);
+	PangeaScriptTrace_RecordCommand(commandId, command_application_phase(commandId), handle, status);
 }
 
 void PangeaScript_RecordCommand(const char* commandId, PangeaScriptObjectHandle target, PangeaScriptStatus status)
 {
+	PangeaScript_RecordCommandWithMessage(commandId, target, status, NULL);
+}
+
+void PangeaScript_RecordCommandWithMessage(const char* commandId, PangeaScriptObjectHandle target, PangeaScriptStatus status, const char* message)
+{
 	record_command(commandId, target, status);
+	if (status != PANGEA_SCRIPT_OK)
+	{
+		gCommandRejectionCount++;
+		PangeaScriptBackend_RecordCommandFailure(gBackend, commandId, status, message);
+	}
 }
 
 void PangeaScript_RecordLifecycleEvent(const char* eventId, PangeaScriptObjectHandle target, PangeaScriptStatus status)
 {
-	const char* applicationPhase = lifecycle_application_phase(eventId);
-	uint32_t order = gLifecycleTrace.eventCount;
-	if (gLifecycleTrace.eventCount == UINT32_MAX)
-	{
-		gLifecycleTrace.overflow = true;
-		return;
-	}
-
-	gLifecycleTrace.eventCount++;
-	if (gLifecycleTrace.entryCount < PANGEA_SCRIPT_LIFECYCLE_TRACE_CAPACITY)
-	{
-		PangeaScriptLifecycleTraceEntry* entry = &gLifecycleTraceEntries[gLifecycleTrace.entryCount];
-		snprintf(entry->eventId, sizeof(entry->eventId), "%s", eventId ? eventId : "");
-		snprintf(entry->applicationPhase, sizeof(entry->applicationPhase), "%s", applicationPhase);
-		entry->order = order;
-		entry->target = target;
-		entry->status = status;
-		gLifecycleTrace.entryCount++;
-	}
-	else
-	{
-		gLifecycleTrace.overflow = true;
-	}
+	PangeaScriptTrace_RecordLifecycle(eventId, lifecycle_application_phase(eventId), target, status);
 }
 
 static bool copy_string(char* dest, size_t destSize, const char* source)
@@ -1046,6 +1080,7 @@ PangeaScriptStatus PangeaScript_Init(const PangeaScriptGameInfo* gameInfo)
 		return PANGEA_SCRIPT_BAD_ARGUMENT;
 	}
 	effectiveGameInfo = *gameInfo;
+	PangeaNativeCosts_Reset();
 	if (!effectiveGameInfo.loadPersistent)
 		effectiveGameInfo.loadPersistent = default_load_persistent;
 	if (!effectiveGameInfo.savePersistent)
@@ -1054,6 +1089,9 @@ PangeaScriptStatus PangeaScript_Init(const PangeaScriptGameInfo* gameInfo)
 	(void)PangeaScript_ApplyObjectLifecycleToAll(&shutdownFrame, PANGEA_SCRIPT_OBJECT_DESTROY);
 	gRulesScriptControlled=false;
 	gGameInfo = effectiveGameInfo;
+	gNoticeRead = gNoticeWrite = 0;
+	gNoticeOverflow=false;
+	memset(gObservedRelations,0,sizeof(gObservedRelations));
 	gRuntimeFingerprint = compute_runtime_fingerprint(gGameInfo.gameId, NULL, 0);
 	if (gBackend)
 	{
@@ -1069,7 +1107,11 @@ PangeaScriptStatus PangeaScript_Init(const PangeaScriptGameInfo* gameInfo)
 	}
 	gInitialized = true;
 	gScriptLoaded = false;
+	gActiveScriptPath[0] = '\0';
+	gConfigLoaded = false;
 	gErrorCount = 0;
+	gCommandRejectionCount = 0;
+	gCallbackFailureCount = 0;
 	gLastError[0] = '\0';
 	gLastRuntimeError[0] = '\0';
 	gItemRemapCount = 0;
@@ -1108,6 +1150,8 @@ void PangeaScript_Shutdown(void)
 	gInitialized = false;
 	gRulesScriptControlled=false;
 	gScriptLoaded = false;
+	gActiveScriptPath[0] = '\0';
+	gConfigLoaded = false;
 	gItemRemapCount = 0;
 	memset(gNativeItems, 0, sizeof(gNativeItems));
 	gNativeItemCount = 0;
@@ -1207,14 +1251,14 @@ PangeaScriptStatus PangeaScript_Reload(void)
 	char* script = read_text_file(scriptPath, &scriptSize);
 	if (!script)
 	{
-		set_error(PANGEA_SCRIPT_FILE_NOT_FOUND, "Script file not found");
+		set_diagnostic_error(PANGEA_SCRIPT_FILE_NOT_FOUND, "Script file not found");
 		return PANGEA_SCRIPT_FILE_NOT_FOUND;
 	}
 
 	if (scriptSize<=0)
 	{
 		free(script);
-		set_error(PANGEA_SCRIPT_PARSE_ERROR, "Script file is empty");
+		set_diagnostic_error(PANGEA_SCRIPT_PARSE_ERROR, "Script file is empty");
 		return PANGEA_SCRIPT_PARSE_ERROR;
 	}
 	const uint32_t candidateFingerprint=compute_runtime_fingerprint(gGameInfo.gameId,(const unsigned char*)script,(size_t)scriptSize);
@@ -1223,18 +1267,31 @@ PangeaScriptStatus PangeaScript_Reload(void)
 	{
 		char backendError[PANGEA_SCRIPT_ERROR_CAPACITY];
 		backendError[0] = '\0';
-		PangeaScriptStatus status = gScriptLoaded
-			? PangeaScriptBackend_Reload(gBackend,script,backendError,(int)sizeof(backendError))
-			: PangeaScriptBackend_Load(gBackend,script,backendError,(int)sizeof(backendError));
+		PangeaScriptBackend* candidate = NULL;
+		PangeaScriptStatus status = PangeaScriptBackend_Stage(gBackend, script, &candidate, backendError, sizeof(backendError));
 		free(script);
 		if (status != PANGEA_SCRIPT_OK)
 		{
-			set_backend_error(status, backendError);
+			set_diagnostic_error(status, backendError[0] ? backendError : "Script execution failed");
 			return status;
 		}
+		if (gScriptLoaded)
+		{
+			const PangeaScriptFrameContext resetFrame = gHasCurrentCallbackFrame
+				? gCurrentCallbackFrame
+				: (gHasLastFrameContext ? gLastFrameContext : (PangeaScriptFrameContext){0});
+			reset_level_config_objects(&resetFrame);
+			reset_scripted_objects();
+		}
+		PangeaScriptBackend* previous = gBackend;
+		gBackend = candidate;
+		PangeaScriptBackend_Activate(gBackend, previous);
+		PangeaScriptBackend_Destroy(previous);
 
 		gScriptLoaded=true;
+		copy_string(gActiveScriptPath, sizeof(gActiveScriptPath), scriptPath);
 		gRuntimeFingerprint=candidateFingerprint;
+		gHooksCalledCount = 0;
 		gConsecutiveHookFailures = 0;
 		gScriptsDisabled = false;
 		gLastError[0] = '\0';
@@ -1277,6 +1334,41 @@ PangeaScriptStatus PangeaScript_GetLastStatus(void)
 	return gLastStatus;
 }
 
+static void reset_level_config_objects(const PangeaScriptFrameContext* frame)
+{
+	const bool previousRetiring = gRetiringRuntime;
+	gRetiringRuntime = true;
+	PangeaScriptObjectHandle handles[PANGEA_SCRIPT_MAX_OBJECTS];
+	int count = PangeaScript_GetRegisteredObjectCount();
+	for (int i = 0; i < count; i++)
+		(void) PangeaScript_GetRegisteredObjectHandle(i, &handles[i]);
+	for (int i = 0; i < count; i++)
+	{
+		RegisteredObject* object = resolve_registered_object(handles[i]);
+		if (!object) continue;
+		if (object->scriptCreated || object->ops == &kScriptedOps || (object->definitionId && object->definitionId[0]))
+		{
+			if (!PangeaScript_DeleteObject(handles[i]) && resolve_registered_object(handles[i]))
+				(void) PangeaScript_UnregisterObject(handles[i]);
+			continue;
+		}
+		if (object->controlToken) (void) PangeaScript_ReleaseObjectControl(handles[i], object->controlToken);
+		(void) PangeaScript_CallObjectEvent(handles[i], frame, "destroy");
+		object = resolve_registered_object(handles[i]);
+		if (!object) continue;
+		cleanup_owned_children(handles[i]);
+		object = resolve_registered_object(handles[i]);
+		if (object)
+		{
+			object->attached = false;
+			object->attachmentParent = (PangeaScriptObjectHandle){0};
+			object->attachmentOriginalControl = false;
+			object->scriptControlled = false;
+		}
+	}
+	gRetiringRuntime = previousRetiring;
+}
+
 #ifdef __EMSCRIPTEN__
 EMSCRIPTEN_KEEPALIVE
 #endif
@@ -1286,14 +1378,14 @@ PangeaScriptStatus PangeaScript_LoadLevelConfig(int levelNum)
 	char* config = read_text_file(gConfigPath, &configSize);
 	if (!config)
 	{
-		set_error(PANGEA_SCRIPT_FILE_NOT_FOUND, "Script config file not found");
+		set_diagnostic_error(PANGEA_SCRIPT_FILE_NOT_FOUND, "Script config file not found");
 		return PANGEA_SCRIPT_FILE_NOT_FOUND;
 	}
 
 	if (configSize > PANGEA_SCRIPT_CONFIG_CAPACITY)
 	{
 		free(config);
-		set_error(PANGEA_SCRIPT_CONFIG_ERROR, "Script config file is too large");
+		set_diagnostic_error(PANGEA_SCRIPT_CONFIG_ERROR, "Script config file is too large");
 		return PANGEA_SCRIPT_CONFIG_ERROR;
 	}
 
@@ -1304,7 +1396,7 @@ PangeaScriptStatus PangeaScript_LoadLevelConfig(int levelNum)
 	if (!parsedConfig)
 	{
 		free(config);
-		set_error(PANGEA_SCRIPT_CONFIG_ERROR, "Could not allocate level configuration");
+		set_diagnostic_error(PANGEA_SCRIPT_CONFIG_ERROR, "Could not allocate level configuration");
 		return PANGEA_SCRIPT_CONFIG_ERROR;
 	}
 	PangeaScriptStatus parseStatus = PangeaScript_ParseConfig(config, levelNum, parsedConfig, errorMsg, sizeof(errorMsg));
@@ -1312,7 +1404,7 @@ PangeaScriptStatus PangeaScript_LoadLevelConfig(int levelNum)
 	{
 		free(parsedConfig);
 		free(config);
-		set_error(parseStatus, errorMsg);
+		set_diagnostic_error(parseStatus, errorMsg);
 		return parseStatus;
 	}
 
@@ -1322,8 +1414,37 @@ PangeaScriptStatus PangeaScript_LoadLevelConfig(int levelNum)
 	{
 		free(parsedConfig);
 		free(config);
-		set_error(PANGEA_SCRIPT_CONFIG_ERROR, "Invalid script path: path traversal detected");
+		set_diagnostic_error(PANGEA_SCRIPT_CONFIG_ERROR, "Invalid script path: path traversal detected");
 		return PANGEA_SCRIPT_CONFIG_ERROR;
+	}
+	PangeaScriptBackend* candidate = NULL;
+	uint32_t candidateFingerprint = 0;
+	if (found && scriptPath[0])
+	{
+		long scriptSize = 0;
+		char* script = read_text_file(scriptPath, &scriptSize);
+		if (!script || scriptSize <= 0)
+		{
+			PangeaScriptStatus status = script ? PANGEA_SCRIPT_PARSE_ERROR : PANGEA_SCRIPT_FILE_NOT_FOUND;
+			free(script);
+			free(parsedConfig);
+			free(config);
+			set_diagnostic_error(status, status == PANGEA_SCRIPT_FILE_NOT_FOUND ? "Configured script file not found" : "Configured script file is empty");
+			return status;
+		}
+		candidateFingerprint = compute_runtime_fingerprint(gGameInfo.gameId, (const unsigned char*)script, (size_t)scriptSize);
+		char backendError[PANGEA_SCRIPT_ERROR_CAPACITY] = {0};
+		gStagingConfig = parsedConfig;
+		PangeaScriptStatus status = PangeaScriptBackend_Stage(gBackend, script, &candidate, backendError, sizeof(backendError));
+		gStagingConfig = NULL;
+		free(script);
+		if (status != PANGEA_SCRIPT_OK)
+		{
+			free(parsedConfig);
+			free(config);
+			set_diagnostic_error(status, backendError[0] ? backendError : "Could not stage the configured script");
+			return status;
+		}
 	}
 
 	PangeaScriptFrameContext resetFrame = {
@@ -1332,7 +1453,7 @@ PangeaScriptStatus PangeaScript_LoadLevelConfig(int levelNum)
 		.deltaSeconds = 0.0f,
 		.levelTimeSeconds = 0.0f,
 	};
-	(void)PangeaScript_ApplyObjectLifecycleToAll(&resetFrame, PANGEA_SCRIPT_OBJECT_DESTROY);
+	reset_level_config_objects(&resetFrame);
 	gItemRemapCount = 0;
 	clear_level_settings();
 	reset_scripted_objects();
@@ -1376,50 +1497,59 @@ PangeaScriptStatus PangeaScript_LoadLevelConfig(int levelNum)
 			gSplineReplacements[i] = gParsedConfig.level.splineReplacements[i];
 	}
 
-	if (found && scriptPath[0])
+	if (candidate)
 	{
 		copy_string(gStartupScriptPath, sizeof(gStartupScriptPath), scriptPath);
-		PangeaScriptStatus reloadStatus = PangeaScript_Reload();
-		if (reloadStatus != PANGEA_SCRIPT_OK && reloadStatus != PANGEA_SCRIPT_FILE_NOT_FOUND)
-		{
-			free(config);
-			clear_level_settings();
-			return reloadStatus;
-		}
+		copy_string(gActiveScriptPath, sizeof(gActiveScriptPath), scriptPath);
+		PangeaScriptBackend* previous = gBackend;
+		gBackend = candidate;
+		PangeaScriptBackend_Activate(gBackend, previous);
+		PangeaScriptBackend_Destroy(previous);
+		gScriptLoaded = true;
+		gNoticeRead=gNoticeWrite=0;
+		gNoticeOverflow=false;
+		gRuntimeFingerprint = candidateFingerprint;
+		gHooksCalledCount = 0;
+		gConsecutiveHookFailures = 0;
+		gScriptsDisabled = false;
+		gLastRuntimeError[0] = '\0';
 	}
 
 	free(config);
+	gConfigLoaded = true;
 	set_error(PANGEA_SCRIPT_OK, "");
 	return PANGEA_SCRIPT_OK;
 }
 
 int PangeaScript_RemapTerrainItemType(int levelNum, int itemType)
 {
-	for (int i = 0; i < gItemRemapCount; i++)
+	const ItemRemap* remaps = gStagingConfig ? gStagingConfig->level.itemRemaps : gItemRemaps;
+	int count = gStagingConfig ? gStagingConfig->level.itemRemapCount : gItemRemapCount;
+	for (int i = 0; i < count; i++)
 	{
-		if (gItemRemaps[i].levelNum == levelNum && gItemRemaps[i].fromType == itemType)
-			return gItemRemaps[i].toType;
+		if (remaps[i].levelNum == levelNum && remaps[i].fromType == itemType)
+			return remaps[i].toType;
 	}
 	return itemType;
 }
 
 int PangeaScript_GetLevelAssetDependencyCount(void)
 {
-	return gLevelAssetDependencyCount;
+	return gStagingConfig ? gStagingConfig->level.assetDependencyCount : gLevelAssetDependencyCount;
 }
 
 bool PangeaScript_GetLevelAssetDependency(int index, PangeaScriptAssetDependency* outDependency)
 {
-	if (!outDependency || index < 0 || index >= gLevelAssetDependencyCount)
+	if (!outDependency || index < 0 || index >= PangeaScript_GetLevelAssetDependencyCount())
 		return false;
 
-	*outDependency = gLevelAssetDependencies[index];
+	*outDependency = gStagingConfig ? gStagingConfig->level.assetDependencies[index] : gLevelAssetDependencies[index];
 	return true;
 }
 
 int PangeaScript_GetCustomObjectDefinitionCount(void)
 {
-	return gCustomObjectCount;
+	return gStagingConfig ? gStagingConfig->level.customObjectCount : gCustomObjectCount;
 }
 
 const PangeaScriptCustomObjectDefinition* PangeaScript_GetCustomObjectDefinition(const char* id)
@@ -1427,10 +1557,11 @@ const PangeaScriptCustomObjectDefinition* PangeaScript_GetCustomObjectDefinition
 	if (!id || !id[0])
 		return NULL;
 
-	for (int i = 0; i < gCustomObjectCount; i++)
+	const PangeaScriptCustomObjectDefinition* definitions = gStagingConfig ? gStagingConfig->level.customObjects : gCustomObjects;
+	for (int i = 0; i < PangeaScript_GetCustomObjectDefinitionCount(); i++)
 	{
-		if (strcmp(gCustomObjects[i].id, id) == 0)
-			return &gCustomObjects[i];
+		if (strcmp(definitions[i].id, id) == 0)
+			return &definitions[i];
 	}
 	return NULL;
 }
@@ -1557,12 +1688,6 @@ PangeaScriptStatus PangeaScript_CallLevelHook(PangeaScriptHook hook, const Pange
 	if (hook == PANGEA_SCRIPT_HOOK_LEVEL_LOAD)
 	{
 		PangeaPresentation_Reset();
-		PangeaScriptFrameContext lifecycleContext = {
-			.levelNum = context ? context->levelNum : 0,
-		};
-		if (gBackend && gScriptLoaded && !gScriptsDisabled && !gNetworkedMode)
-			(void) PangeaScript_ApplyObjectLifecycleToAll(&lifecycleContext, PANGEA_SCRIPT_OBJECT_DESTROY);
-		reset_objects();
 		gRulesScriptControlled=false;
 	}
 	status = reject_networked_execution();
@@ -1605,8 +1730,7 @@ PangeaScriptStatus PangeaScript_CallLevelHook(PangeaScriptHook hook, const Pange
 	status = PangeaScriptBackend_CallLevelHook(gBackend, hook, context, backendError, (int)sizeof(backendError));
 	gCurrentCallbackFrame = previousFrame;
 	gHasCurrentCallbackFrame = previousFrameValid;
-	if (status != PANGEA_SCRIPT_OK)
-		set_backend_error(status, backendError);
+	set_backend_error(status, backendError);
 
 	level_cleanup:
 	if (hook == PANGEA_SCRIPT_HOOK_LEVEL_UNLOAD)
@@ -1640,6 +1764,8 @@ PangeaScriptStatus PangeaScript_CallNativeSaveHook(int levelNum, int saveSlot, b
 
 PangeaScriptStatus PangeaScript_CallFrameHook(const PangeaScriptFrameContext* context)
 {
+	if (context) PangeaNativeCosts_Frame(context->levelNum, context->frameNum);
+	emit_native_inspector(context);
 	if (!gInitialized)
 	{
 		set_error(PANGEA_SCRIPT_NOT_ENABLED, "Scripting host is not initialized");
@@ -1654,6 +1780,12 @@ PangeaScriptStatus PangeaScript_CallFrameHook(const PangeaScriptFrameContext* co
 		return PANGEA_SCRIPT_RUNTIME_ERROR;
 	if (gScriptsDisabled)
 		return PANGEA_SCRIPT_RUNTIME_ERROR;
+	if (gNoticeOverflow)
+	{
+		gScriptsDisabled=true;
+		set_diagnostic_error(PANGEA_SCRIPT_BUDGET_EXCEEDED,"Native lifecycle notice capacity exceeded; reload scripts before continuing");
+		return PANGEA_SCRIPT_BUDGET_EXCEEDED;
+	}
 	gHooksCalledCount++;
 	if (!gScriptLoaded && !ensure_startup_script_loaded())
 		return PANGEA_SCRIPT_FILE_NOT_FOUND;
@@ -1684,11 +1816,24 @@ PangeaScriptStatus PangeaScript_CallFrameHook(const PangeaScriptFrameContext* co
 		gHasLastFrameContext = true;
 		gHasCurrentCallbackFrame = true;
 	}
+	for (int i = 0; i < PANGEA_SCRIPT_MAX_OBJECTS; i++)
+		if (gRegisteredObjects[i].active)
+		{
+			RegisteredObject* object = &gRegisteredObjects[i];
+			if (object->kinematicVelocity && object->ops && object->ops->setVelocity)
+			{
+				const PangeaScriptVector3 stopped = {0};
+				(void)object->ops->setVelocity(object->nativeObject, &stopped);
+				object->kinematicVelocity = false;
+				object->kinematicDelta = (PangeaScriptVector3){0};
+			}
+			observe_object_death((PangeaScriptObjectHandle){i + 1, gRegisteredObjects[i].generation}, &gRegisteredObjects[i]);
+		}
+	observe_player_relations();
 	PangeaScriptStatus status = PangeaScriptBackend_CallFrameHook(gBackend, context, backendError, (int)sizeof(backendError));
 	gCurrentCallbackFrame = previousFrame;
 	gHasCurrentCallbackFrame = previousFrameValid;
-	if (status != PANGEA_SCRIPT_OK)
-		set_backend_error(status, backendError);
+	set_backend_error(status, backendError);
 	return status;
 }
 
@@ -1719,8 +1864,7 @@ PangeaScriptStatus PangeaScript_CallTerrainItemHook(PangeaScriptTerrainItemConte
 	char backendError[PANGEA_SCRIPT_ERROR_CAPACITY];
 	backendError[0] = '\0';
 	PangeaScriptStatus status = PangeaScriptBackend_CallTerrainItemHook(gBackend, context, backendError, (int)sizeof(backendError));
-	if (status != PANGEA_SCRIPT_OK)
-		set_backend_error(status, backendError);
+	set_backend_error(status, backendError);
 	PangeaScript_RecordLifecycleEvent("terrainItem", (PangeaScriptObjectHandle){0}, status);
 	return status;
 }
@@ -1752,8 +1896,7 @@ PangeaScriptStatus PangeaScript_CallSplineItemHook(PangeaScriptSplineItemContext
 	char backendError[PANGEA_SCRIPT_ERROR_CAPACITY];
 	backendError[0] = '\0';
 	PangeaScriptStatus status = PangeaScriptBackend_CallSplineItemHook(gBackend, context, backendError, (int)sizeof(backendError));
-	if (status != PANGEA_SCRIPT_OK)
-		set_backend_error(status, backendError);
+	set_backend_error(status, backendError);
 	PangeaScript_RecordLifecycleEvent("splineItem", (PangeaScriptObjectHandle){0}, status);
 	return status;
 }
@@ -1785,8 +1928,7 @@ PangeaScriptStatus PangeaScript_CallMapItemHook(PangeaScriptMapItemContext* cont
 	char backendError[PANGEA_SCRIPT_ERROR_CAPACITY];
 	backendError[0] = '\0';
 	PangeaScriptStatus status = PangeaScriptBackend_CallMapItemHook(gBackend, context, backendError, (int)sizeof(backendError));
-	if (status != PANGEA_SCRIPT_OK)
-		set_backend_error(status, backendError);
+	set_backend_error(status, backendError);
 	PangeaScript_RecordLifecycleEvent("mapItem", (PangeaScriptObjectHandle){0}, status);
 	return status;
 }
@@ -1819,7 +1961,9 @@ static PangeaScriptStatus call_object_event(PangeaScriptObjectHandle handle, con
 	RegisteredObject* object = resolve_registered_object(handle);
 	if (!object)
 	{
-		set_error(PANGEA_SCRIPT_BAD_ARGUMENT, "PangeaScript_CallObjectFrame received an unknown or stale object handle");
+		char message[160];
+		snprintf(message, sizeof(message), "Object event %s received an unknown or stale object handle %d:%u", event, handle.id, handle.generation);
+		set_error(PANGEA_SCRIPT_BAD_ARGUMENT, message);
 		return PANGEA_SCRIPT_BAD_ARGUMENT;
 	}
 	if (!object->enabled && strcmp(event, "activate") != 0 && strcmp(event, "streamIn") != 0 &&
@@ -1853,6 +1997,7 @@ static PangeaScriptStatus call_object_event(PangeaScriptObjectHandle handle, con
 		.object = handle,
 		.position = position,
 		.objectType = object->objectType,
+		.definitionId = object->definitionId,
 		.tags = object->tags,
 		.tagCount = object->tagCount,
 		.event = event,
@@ -1888,8 +2033,7 @@ static PangeaScriptStatus call_object_event(PangeaScriptObjectHandle handle, con
 	gCurrentCallbackObject = previousObject;
 	gHasCurrentCallbackObject = previousObjectValid;
 	gCurrentObjectFrameResult = previousObjectFrameResult;
-	if (status != PANGEA_SCRIPT_OK)
-		set_backend_error(status, backendError);
+	set_backend_error(status, backendError);
 	return status;
 }
 
@@ -1946,12 +2090,24 @@ PangeaScriptStatus PangeaScript_ApplyObjectLifecycle(PangeaScriptObjectHandle ha
 		set_error(PANGEA_SCRIPT_BAD_ARGUMENT, "Object lifecycle transition is incomplete");
 		return PANGEA_SCRIPT_BAD_ARGUMENT;
 	}
+	RegisteredObject* transitioning=resolve_registered_object(handle);
+	if (transitioning && lifecycle==PANGEA_SCRIPT_OBJECT_STREAM_OUT && !transitioning->removalReason) transitioning->removalReason="streamed-out";
 
 	if (lifecycle == PANGEA_SCRIPT_OBJECT_CHECKPOINT_RESET && gBackend)
 	{
+		PangeaScriptBackend_ClearResourceGroups(gBackend, handle, "checkpoint-reset");
+		for (int i = 0; i < PANGEA_SCRIPT_MAX_OBJECTS; i++)
+		{
+			RegisteredObject* leased = &gRegisteredObjects[i];
+			if (leased->active && leased->controlToken &&
+				((leased->controlOwner.id == handle.id && leased->controlOwner.generation == handle.generation) || (i + 1 == handle.id && leased->generation == handle.generation)))
+				(void) PangeaScript_ReleaseObjectControl((PangeaScriptObjectHandle){i + 1, leased->generation}, leased->controlToken);
+		}
 		/* Capture the first checkpoint baseline, then restore it on later resets. */
 		if (!PangeaScriptBackend_RestoreObjectCheckpointState(gBackend, handle))
 			PangeaScriptBackend_CaptureObjectCheckpointState(gBackend, handle);
+		/* Reset callbacks may create work for the restored encounter. */
+		PangeaScriptBackend_ClearObjectResources(gBackend, handle);
 	}
 
 	PangeaScriptStatus status = PangeaScript_CallObjectEvent(handle, frameContext, event);
@@ -1981,11 +2137,6 @@ PangeaScriptStatus PangeaScript_ApplyObjectLifecycle(PangeaScriptObjectHandle ha
 		if (gBackend)
 			PangeaScriptBackend_ClearObjectState(gBackend, handle);
 	}
-	else if (lifecycle == PANGEA_SCRIPT_OBJECT_CHECKPOINT_RESET && gBackend)
-	{
-		/* Callbacks owned by the pre-reset engine state must not continue. */
-		PangeaScriptBackend_ClearObjectResources(gBackend, handle);
-	}
 
 	if (destructive)
 	{
@@ -2007,6 +2158,13 @@ PangeaScriptStatus PangeaScript_ApplyObjectLifecycleToAll(const PangeaScriptFram
 	{
 		set_error(PANGEA_SCRIPT_BAD_ARGUMENT, "Object lifecycle broadcast is incomplete");
 		return PANGEA_SCRIPT_BAD_ARGUMENT;
+	}
+	if (lifecycle == PANGEA_SCRIPT_OBJECT_CHECKPOINT_RESET && gBackend)
+	{
+		const char* previous=gRemovalReason;
+		gRemovalReason="reset";
+		PangeaScriptBackend_ClearResourceGroups(gBackend,(PangeaScriptObjectHandle){0},"checkpoint-reset");
+		gRemovalReason=previous;
 	}
 
 	count = PangeaScript_GetRegisteredObjectCount();
@@ -2087,7 +2245,7 @@ PangeaScriptStatus PangeaScript_CallTriggerHook(const PangeaScriptTriggerContext
 	PangeaScriptStatus status = PangeaScriptBackend_CallTriggerHook(gBackend, context, outResult, error, sizeof(error));
 	gCurrentCallbackFrame = previousFrame;
 	gHasCurrentCallbackFrame = previousFrameValid;
-	if (status != PANGEA_SCRIPT_OK) set_backend_error(status, error);
+	set_backend_error(status, error);
 	PangeaScript_RecordLifecycleEvent("trigger", context ? context->self : (PangeaScriptObjectHandle){0}, status);
 	return status;
 }
@@ -2131,7 +2289,7 @@ PangeaScriptStatus PangeaScript_CallPickupHook(const PangeaScriptPickupContext* 
 	PangeaScriptStatus status = PangeaScriptBackend_CallPickupHook(gBackend, context, outResult, error, sizeof(error));
 	gCurrentCallbackFrame = previousFrame;
 	gHasCurrentCallbackFrame = previousFrameValid;
-	if (status != PANGEA_SCRIPT_OK) set_backend_error(status, error);
+	set_backend_error(status, error);
 	PangeaScript_RecordLifecycleEvent("pickup", context->pickup, status);
 	return status;
 }
@@ -2159,8 +2317,17 @@ PangeaScriptStatus PangeaScript_CallWeaponHitHook(const PangeaScriptWeaponHitCon
 		return PANGEA_SCRIPT_BAD_ARGUMENT;
 	}
 	memset(outResult, 0, sizeof(*outResult));
+	outResult->damage = context->damage;
 	PangeaScriptStatus ready = prepare_gameplay_hook(context, outResult, "weaponHit", context ? context->target : (PangeaScriptObjectHandle){0});
 	if (ready != PANGEA_SCRIPT_OK) return ready;
+	const PangeaScriptCustomObjectDefinition* definition=PangeaScript_GetObjectDefinition(context->target);
+	if (definition && definition->collisionPreset==PANGEA_SCRIPT_COLLISION_ENEMY &&
+		!strcmp(PangeaScript_GetObjectLifeState(context->target),"dead"))
+	{
+		outResult->hasApplyDamage=true;
+		outResult->applyDamage=false;
+		return PANGEA_SCRIPT_OK;
+	}
 	char error[PANGEA_SCRIPT_ERROR_CAPACITY] = {0};
 	const bool previousFrameValid = gHasCurrentCallbackFrame;
 	const PangeaScriptFrameContext previousFrame = gCurrentCallbackFrame;
@@ -2173,9 +2340,10 @@ PangeaScriptStatus PangeaScript_CallWeaponHitHook(const PangeaScriptWeaponHitCon
 		gHasCurrentCallbackFrame = true;
 	}
 	PangeaScriptStatus status = PangeaScriptBackend_CallWeaponHitHook(gBackend, context, outResult, error, sizeof(error));
+	if (status == PANGEA_SCRIPT_OK) apply_scripted_hit(context,outResult);
 	gCurrentCallbackFrame = previousFrame;
 	gHasCurrentCallbackFrame = previousFrameValid;
-	if (status != PANGEA_SCRIPT_OK) set_backend_error(status, error);
+	set_backend_error(status, error);
 	PangeaScript_RecordLifecycleEvent("weaponHit", context->target, status);
 	return status;
 }
@@ -2206,7 +2374,7 @@ PangeaScriptStatus PangeaScript_CallDamageHook(const PangeaScriptDamageContext* 
 	PangeaScriptStatus status = PangeaScriptBackend_CallDamageHook(gBackend, context, outResult, error, sizeof(error));
 	gCurrentCallbackFrame = previousFrame;
 	gHasCurrentCallbackFrame = previousFrameValid;
-	if (status != PANGEA_SCRIPT_OK) set_backend_error(status, error);
+	set_backend_error(status, error);
 	PangeaScript_RecordLifecycleEvent("damage", context ? context->target : (PangeaScriptObjectHandle){0}, status);
 	return status;
 }
@@ -2231,7 +2399,7 @@ PangeaScriptStatus PangeaScript_CallDamageAppliedHook(const PangeaScriptDamageCo
 	PangeaScriptStatus status = PangeaScriptBackend_CallDamageAppliedHook(gBackend, context, error, sizeof(error));
 	gCurrentCallbackFrame = previousFrame;
 	gHasCurrentCallbackFrame = previousFrameValid;
-	if (status != PANGEA_SCRIPT_OK) set_backend_error(status, error);
+	set_backend_error(status, error);
 	PangeaScript_RecordLifecycleEvent("damageApplied", context->target, status);
 	return status;
 }
@@ -2266,7 +2434,7 @@ PangeaScriptStatus PangeaScript_CallPlayerEvent(const PangeaScriptPlayerEventCon
 	PangeaScriptStatus status = PangeaScriptBackend_CallPlayerEvent(gBackend, context, event, error, sizeof(error));
 	gCurrentCallbackFrame = previousFrame;
 	gHasCurrentCallbackFrame = previousFrameValid;
-	if (status != PANGEA_SCRIPT_OK) set_backend_error(status, error);
+	set_backend_error(status, error);
 	PangeaScript_RecordLifecycleEvent(event, context->player, status);
 	return status;
 }
@@ -2278,13 +2446,19 @@ void PangeaScript_ExpireTriggerContacts(const PangeaScriptFrameContext* frameCon
 	{
 		PangeaScriptTriggerContact* contact = &gTriggerContacts[i];
 		if (!contact->active) continue;
-		if (contact->levelNum == frameContext->levelNum &&
+		if (!resolve_object(contact->self))
+		{
+			contact->active = false;
+			continue;
+		}
+		bool otherExists = contact->other.id == 0 || resolve_registered_object(contact->other);
+		if (otherExists && contact->levelNum == frameContext->levelNum &&
 			frameContext->frameNum >= contact->lastFrame &&
 			frameContext->frameNum - contact->lastFrame <= 1U)
 			continue;
 		PangeaScriptObjectFrameResult ignoredResult;
 		PangeaScriptObjectHandle self = contact->self;
-		PangeaScriptObjectHandle other = contact->other;
+		PangeaScriptObjectHandle other = otherExists ? contact->other : (PangeaScriptObjectHandle){0};
 		unsigned int sideBits = contact->sideBits;
 		contact->active = false;
 		(void) call_object_event(self, frameContext, "triggerExit", false, 0, other, other.id > 0, sideBits, &ignoredResult);
@@ -2364,6 +2538,8 @@ static bool call_object_trigger(PangeaScriptObjectHandle handle, const PangeaScr
 	};
 	PangeaScriptTriggerResult result;
 	PangeaScriptStatus status = PangeaScript_CallTriggerHook(&context, &result);
+	if (!resolve_object(handle))
+		return status == PANGEA_SCRIPT_OK && result.hasSolid ? result.solid : defaultSolid;
 	const char* objectEvent = record_trigger_contact(handle, other, sideBits, frameContext) ? "triggerStay" : "triggerEnter";
 	PangeaScriptObjectFrameResult objectResult;
 	(void) call_object_event(
@@ -2373,7 +2549,7 @@ static bool call_object_trigger(PangeaScriptObjectHandle handle, const PangeaScr
 		false,
 		0,
 		other,
-		other.id > 0,
+		other.id > 0 && resolve_registered_object(other),
 		sideBits,
 		&objectResult);
 	if (!resolve_object(handle))
@@ -2460,6 +2636,11 @@ PangeaScriptStatus PangeaScript_RegisterObject(const PangeaScriptObjectRegistrat
 		set_error(PANGEA_SCRIPT_BAD_ARGUMENT, "Object registration contains an object type that is too long");
 		return PANGEA_SCRIPT_BAD_ARGUMENT;
 	}
+	if (registration->definitionId && strlen(registration->definitionId) >= PANGEA_SCRIPT_OBJECT_TYPE_CAPACITY)
+	{
+		set_error(PANGEA_SCRIPT_BAD_ARGUMENT, "Object registration contains a definition ID that is too long");
+		return PANGEA_SCRIPT_BAD_ARGUMENT;
+	}
 
 	int freeIndex = -1;
 	for (int i = 0; i < PANGEA_SCRIPT_MAX_OBJECTS; i++)
@@ -2504,6 +2685,12 @@ PangeaScriptStatus PangeaScript_RegisterObject(const PangeaScriptObjectRegistrat
 
 PangeaScriptStatus PangeaScript_RegisterScriptedObject(const char* id, float x, float y, float z, PangeaScriptObjectHandle* outHandle)
 {
+	if (gRetiringRuntime)
+	{
+		if (outHandle) *outHandle = (PangeaScriptObjectHandle){0};
+		set_error(PANGEA_SCRIPT_INCOMPATIBLE_ITEM, "Cannot spawn objects while retiring the committed script runtime");
+		return PANGEA_SCRIPT_INCOMPATIBLE_ITEM;
+	}
 	if (!id || !id[0])
 	{
 		set_error(PANGEA_SCRIPT_BAD_ARGUMENT, "Scripted object ID is required");
@@ -2523,7 +2710,11 @@ PangeaScriptStatus PangeaScript_RegisterScriptedObject(const char* id, float x, 
 		PangeaScriptObjectHandle spawnedHandle = {0};
 		PangeaScriptObjectHandle* callbackHandle = outHandle ? outHandle : &spawnedHandle;
 		*callbackHandle = (PangeaScriptObjectHandle){0};
+		PangeaScriptObjectHandle costOwner = {0};
+		PangeaScriptBackend_GetCallbackOwner(gBackend, &costOwner);
+		PangeaNativeMeasurement cost = PangeaNativeCosts_Begin(PANGEA_NATIVE_SCRIPTED_SPAWN, PangeaScriptBackend_GetCallbackSource(gBackend), costOwner);
 		status = gGameInfo.spawnScripted(id, x, y, z, callbackHandle);
+		PangeaNativeCosts_End(cost);
 		if (status == PANGEA_SCRIPT_OK && (callbackHandle->id <= 0 || callbackHandle->generation == 0))
 		{
 			set_error(PANGEA_SCRIPT_RUNTIME_ERROR, "Scripted spawn callback returned an invalid object handle");
@@ -2531,6 +2722,13 @@ PangeaScriptStatus PangeaScript_RegisterScriptedObject(const char* id, float x, 
 		}
 		if (status == PANGEA_SCRIPT_OK)
 		{
+			RegisteredObject* object = resolve_registered_object(*callbackHandle);
+			if (object)
+			{
+				object->scriptCreated = true;
+				if (copy_string(object->definitionIdStorage, sizeof(object->definitionIdStorage), id))
+					object->definitionId = object->definitionIdStorage;
+			}
 			status = PangeaScript_CallObjectEvent(*callbackHandle, &spawnFrame, "spawn");
 			if (status == PANGEA_SCRIPT_OK && !PangeaScript_ObjectExists(*callbackHandle))
 				status = PANGEA_SCRIPT_RUNTIME_ERROR;
@@ -2595,6 +2793,8 @@ PangeaScriptStatus PangeaScript_RegisterScriptedObject(const char* id, float x, 
 	PangeaScriptStatus status = PangeaScript_RegisterObject(&reg, callbackHandle);
 	if (status != PANGEA_SCRIPT_OK)
 		return status;
+	RegisteredObject* object = resolve_registered_object(*callbackHandle);
+	if (object) object->scriptCreated = true;
 	if (gBackend && gScriptLoaded)
 	{
 		PangeaScriptFrameContext spawnFrame = gHasCurrentCallbackFrame ? gCurrentCallbackFrame : (PangeaScriptFrameContext){0};
@@ -2626,9 +2826,19 @@ bool PangeaScript_UnregisterObject(PangeaScriptObjectHandle handle)
 		return false;
 	}
 
+	observe_object_death(handle, object);
+	queue_object_notice(handle, false, object->removalReason ? object->removalReason : object->deathNotified ? "killed" : "unknown");
 	cleanup_owned_children(handle);
 	if (gBackend)
 		PangeaScriptBackend_ClearObjectState(gBackend, handle);
+	if (object->controlToken) (void) PangeaScript_ReleaseObjectControl(handle, object->controlToken);
+	for (int i = 0; i < PANGEA_SCRIPT_MAX_OBJECTS; i++)
+	{
+		RegisteredObject* child = &gRegisteredObjects[i];
+		if (child->active && child->controlToken && child->controlOwner.id == handle.id &&
+			child->controlOwner.generation == handle.generation)
+			(void) PangeaScript_ReleaseObjectControl((PangeaScriptObjectHandle){i + 1, child->generation}, child->controlToken);
+	}
 	clear_trigger_contacts_for_handle(handle);
 	release_scripted_object_state(object);
 	clear_registered_object(object);
@@ -2803,13 +3013,14 @@ static bool finish_object_command(
 	const char* failureMessage)
 {
 	PangeaScriptStatus status = success ? PANGEA_SCRIPT_OK : failureStatus;
-	record_command(commandId, handle, status);
 	if (success)
 	{
 		set_error(PANGEA_SCRIPT_OK, "");
+		PangeaScript_RecordCommandWithMessage(commandId, handle, status, gLastError);
 		return true;
 	}
 	set_error(failureStatus, failureMessage);
+	PangeaScript_RecordCommandWithMessage(commandId, handle, status, gLastError);
 	return false;
 }
 
@@ -3130,6 +3341,7 @@ bool PangeaScript_SetObjectScriptControlled(PangeaScriptObjectHandle handle, boo
 	if (reject_networked_execution()!=PANGEA_SCRIPT_OK) return false;
 	RegisteredObject* object=resolve_registered_object(handle);
 	if (!object) return finish_object_command(command,handle,false,PANGEA_SCRIPT_BAD_ARGUMENT,"Object handle is unknown or stale");
+	if (object->controlToken) return finish_object_command(command,handle,false,PANGEA_SCRIPT_INCOMPATIBLE_ITEM,"Object control is leased; release its token first");
 	if (object->capabilityLevel<PANGEA_SCRIPT_CAPABILITY_FULL)
 		return finish_object_command(command,handle,false,PANGEA_SCRIPT_RUNTIME_ERROR,"Object lacks controller ownership capability");
 	if (object->attached && !controlled) return finish_object_command(command,handle,false,PANGEA_SCRIPT_RUNTIME_ERROR,"Detach the object before restoring native control");
@@ -3148,11 +3360,31 @@ static bool set_object_combat_value(PangeaScriptObjectHandle handle, float value
 		return finish_object_command(command,handle,false,PANGEA_SCRIPT_RUNTIME_ERROR,"Object lacks combat mutation capability");
 	bool (*setter)(void*,float)=health ? object->ops->setHealth : object->ops->setDamage;
 	if (!setter) return finish_object_command(command,handle,false,PANGEA_SCRIPT_INCOMPATIBLE_ITEM,"Object does not support this combat field");
-	return finish_object_command(command,handle,setter(object->nativeObject,value),PANGEA_SCRIPT_RUNTIME_ERROR,"Native object rejected combat mutation");
+	bool applied = setter(object->nativeObject,value);
+	if (applied && health && value > 0)
+	{
+		object->dead = false;
+		object->deathNotified = false;
+	}
+	return finish_object_command(command,handle,applied,PANGEA_SCRIPT_RUNTIME_ERROR,"Native object rejected combat mutation");
 }
 
 bool PangeaScript_SetObjectHealth(PangeaScriptObjectHandle handle, float health) { return set_object_combat_value(handle,health,true); }
 bool PangeaScript_SetObjectDamage(PangeaScriptObjectHandle handle, float damage) { return set_object_combat_value(handle,damage,false); }
+
+bool PangeaScript_SetObjectOpacity(PangeaScriptObjectHandle handle, float opacity)
+{
+	const char* command = "pangea.object.setOpacity";
+	if (reject_networked_execution() != PANGEA_SCRIPT_OK) return false;
+	RegisteredObject* object = resolve_object(handle);
+	if (!object || !isfinite(opacity) || opacity < 0 || opacity > 1)
+		return finish_object_command(command, handle, false, PANGEA_SCRIPT_BAD_ARGUMENT, "A live object and opacity in 0..1 are required");
+	if (object->capabilityLevel < PANGEA_SCRIPT_CAPABILITY_FULL || !object->ops || !object->ops->setOpacity)
+		return finish_object_command(command, handle, false, PANGEA_SCRIPT_INCOMPATIBLE_ITEM, "Object does not support opacity mutation");
+	return finish_object_command(command, handle, object->ops->setOpacity(object->nativeObject, opacity), PANGEA_SCRIPT_RUNTIME_ERROR, "Native object rejected opacity mutation");
+}
+
+#include "pangea_script_object_services.inc"
 
 bool PangeaScript_GetInput(int playerNum, PangeaScriptInputSnapshot* output)
 {
@@ -3173,7 +3405,10 @@ bool PangeaScript_SampleTerrain(float x, float z, PangeaScriptTerrainSample* out
 {
 	if (!output || !isfinite(x) || !isfinite(z) || !gGameInfo.gameplay || !gGameInfo.gameplay->sampleTerrain) return false;
 	*output=(PangeaScriptTerrainSample){0};
-	return gGameInfo.gameplay->sampleTerrain(x,z,output) && isfinite(output->height) && is_finite_vector(&output->normal) &&
+	PangeaNativeMeasurement cost = PangeaScript_BeginNativeCost(PANGEA_NATIVE_TERRAIN);
+	bool sampled = gGameInfo.gameplay->sampleTerrain(x,z,output);
+	PangeaNativeCosts_End(cost);
+	return sampled && isfinite(output->height) && is_finite_vector(&output->normal) &&
 		(!output->hasWater || isfinite(output->waterHeight));
 }
 
@@ -3181,25 +3416,45 @@ bool PangeaScript_SampleTile(float x, float y, PangeaScriptTileSample* output)
 {
 	if (!output || !isfinite(x) || !isfinite(y) || !gGameInfo.gameplay || !gGameInfo.gameplay->sampleTile) return false;
 	*output=(PangeaScriptTileSample){0};
-	return gGameInfo.gameplay->sampleTile(x,y,output);
+	PangeaNativeMeasurement cost = PangeaScript_BeginNativeCost(PANGEA_NATIVE_TILE);
+	bool sampled = gGameInfo.gameplay->sampleTile(x,y,output);
+	PangeaNativeCosts_End(cost);
+	return sampled;
+}
+
+PangeaNativeMeasurement PangeaScript_BeginNativeCost(PangeaNativeOperation operation)
+{
+	PangeaScriptObjectHandle owner = {0};
+	PangeaScriptBackend_GetCallbackOwner(gBackend, &owner);
+	return PangeaNativeCosts_Begin(operation, PangeaScriptBackend_GetCallbackSource(gBackend), owner);
 }
 
 const PangeaScriptGameplayOps* PangeaScript_GetGameplayOps(void) { return gGameInfo.gameplay; }
 
 #include "pangea_player_operations.inc"
 
-bool PangeaScript_OverlapBox(const PangeaScriptBounds* bounds, const char* category, PangeaScriptObjectHandle* results, int capacity, int* count)
+PangeaScriptStatus PangeaScript_OverlapBoxResult(const PangeaScriptBounds* bounds, const char* category, PangeaScriptObjectHandle* results, int capacity, int* count)
 {
 	const PangeaScriptGameplayOps* ops=gGameInfo.gameplay;
-	if (!bounds || !category || !results || !count || capacity<1 || capacity>64 || !ops || !ops->overlapBox) return false;
+	if (!bounds || !category || !results || !count || capacity<1 || capacity>PANGEA_SCRIPT_OBJECT_CAPACITY+1) return PANGEA_SCRIPT_BAD_ARGUMENT;
 	*count=0;
-	if (!is_finite_vector(&bounds->min) || !is_finite_vector(&bounds->max) || bounds->min.x>bounds->max.x || bounds->min.y>bounds->max.y || bounds->min.z>bounds->max.z) return false;
+	if (!is_finite_vector(&bounds->min) || !is_finite_vector(&bounds->max) || bounds->min.x>bounds->max.x || bounds->min.y>bounds->max.y || bounds->min.z>bounds->max.z) return PANGEA_SCRIPT_BAD_ARGUMENT;
+	if (!ops || !ops->overlapBox) return PANGEA_SCRIPT_INCOMPATIBLE_ITEM;
 	unsigned int mask=0;
 	for (int i=0; ops->collisionCategories && i<ops->collisionCategoryCount; i++)
 		if (ops->collisionCategories[i].name && !strcmp(category,ops->collisionCategories[i].name)) mask=ops->collisionCategories[i].mask;
-	if (!mask || !ops->overlapBox(bounds,mask,results,capacity,count) || *count<0 || *count>capacity) return false;
-	for (int i=0; i<*count; i++) if (!PangeaScript_ObjectExists(results[i])) return false;
-	return true;
+	if (!mask) return PANGEA_SCRIPT_BAD_ARGUMENT;
+	PangeaNativeMeasurement cost = PangeaScript_BeginNativeCost(PANGEA_NATIVE_OVERLAP);
+	bool complete = ops->overlapBox(bounds,mask,results,capacity,count);
+	PangeaNativeCosts_End(cost);
+	if (!complete || *count<0 || *count>capacity) { *count=0; return PANGEA_SCRIPT_RUNTIME_ERROR; }
+	for (int i=0; i<*count; i++) if (!PangeaScript_ObjectExists(results[i])) { *count=0; return PANGEA_SCRIPT_RUNTIME_ERROR; }
+	return PANGEA_SCRIPT_OK;
+}
+
+bool PangeaScript_OverlapBox(const PangeaScriptBounds* bounds, const char* category, PangeaScriptObjectHandle* results, int capacity, int* count)
+{
+	return PangeaScript_OverlapBoxResult(bounds,category,results,capacity,count)==PANGEA_SCRIPT_OK;
 }
 
 static const PangeaScriptStateField* find_state_field(const char* key)
@@ -3228,8 +3483,8 @@ PangeaScriptStatus PangeaScript_SetState(int playerNum, const char* key, const P
 	if (status==PANGEA_SCRIPT_OK && value->type==PANGEA_SCRIPT_STATE_NUMBER &&
 		(!isfinite(value->number) || value->number<field->min || value->number>field->max)) status=PANGEA_SCRIPT_BAD_ARGUMENT;
 	if (status==PANGEA_SCRIPT_OK) status=gGameInfo.gameplay->setState(playerNum,key,value);
-	record_command("pangea.player.setState",(PangeaScriptObjectHandle){0},status);
 	set_error(status,status==PANGEA_SCRIPT_OK ? "" : "Gameplay state is unavailable, read-only, or outside its valid domain");
+	PangeaScript_RecordCommandWithMessage("pangea.player.setState",(PangeaScriptObjectHandle){0},status,gLastError);
 	return status;
 }
 
@@ -3239,8 +3494,8 @@ PangeaScriptStatus PangeaScript_Complete(int playerNum, bool success)
 	if (status==PANGEA_SCRIPT_OK && playerNum<0) status=PANGEA_SCRIPT_BAD_ARGUMENT;
 	if (status==PANGEA_SCRIPT_OK && (!gGameInfo.gameplay || !gGameInfo.gameplay->complete)) status=PANGEA_SCRIPT_INCOMPATIBLE_ITEM;
 	if (status==PANGEA_SCRIPT_OK) status=gGameInfo.gameplay->complete(playerNum,success);
-	record_command("pangea.level.complete",(PangeaScriptObjectHandle){0},status);
 	set_error(status,status==PANGEA_SCRIPT_OK ? "" : "Requested completion outcome is unsupported in this game mode");
+	PangeaScript_RecordCommandWithMessage("pangea.level.complete",(PangeaScriptObjectHandle){0},status,gLastError);
 	return status;
 }
 
@@ -3251,9 +3506,9 @@ PangeaScriptStatus PangeaScript_SetRulesScriptControlled(bool controlled)
 	PangeaScriptStatus status=reject_networked_execution();
 	if (status==PANGEA_SCRIPT_OK && !gInitialized) status=PANGEA_SCRIPT_NOT_ENABLED;
 	if (status==PANGEA_SCRIPT_OK) gRulesScriptControlled=controlled;
-	record_command("pangea.level.setRulesControlled",(PangeaScriptObjectHandle){0},status);
 	if (status==PANGEA_SCRIPT_OK) set_error(status,"");
 	else if (status==PANGEA_SCRIPT_NOT_ENABLED) set_error(status,"Scripting host is not initialized");
+	PangeaScript_RecordCommandWithMessage("pangea.level.setRulesControlled",(PangeaScriptObjectHandle){0},status,gLastError);
 	return status;
 }
 
@@ -3286,6 +3541,7 @@ bool PangeaScript_AttachObject(PangeaScriptObjectHandle child, PangeaScriptObjec
 		if (parentObject->attached && same_object_handle(parentObject->attachmentParent,child)) return finish_object_command(command,child,false,PANGEA_SCRIPT_BAD_ARGUMENT,"Attachments cannot form a cycle");
 		parentObject=parentObject->attached ? resolve_registered_object(parentObject->attachmentParent) : NULL;
 	}
+	if (object->controlToken) return finish_object_command(command,child,false,PANGEA_SCRIPT_INCOMPATIBLE_ITEM,"Release the object's control lease before attaching it");
 	if (!object->attached) object->attachmentOriginalControl=object->scriptControlled;
 	object->attached=true; object->scriptControlled=true;
 	object->attachmentParent=parent; object->attachmentJoint=joint; object->attachmentOffset=*offset;
@@ -3343,16 +3599,17 @@ static PangeaScriptStatus plan_kinematic_move(PangeaScriptObjectHandle handle, c
 	for (int pass=0; pass<3; pass++)
 	{
 		PangeaScriptCollisionHit hit;
-		if (!PangeaScript_SweepBox(&bounds,&remaining,category,handle,&hit)) return PANGEA_SCRIPT_INCOMPATIBLE_ITEM;
-		float fraction=hit.object.id ? hit.fraction : 1;
+		PangeaScriptStatus status=PangeaScript_SweepBoxResult(&bounds,&remaining,category,handle,&hit);
+		if (status!=PANGEA_SCRIPT_OK) return status;
+		float fraction=hit.surface ? hit.fraction : 1;
 		float length=sqrtf(remaining.x*remaining.x+remaining.y*remaining.y+remaining.z*remaining.z);
 		if (!isfinite(length)) return PANGEA_SCRIPT_BAD_ARGUMENT;
-		float travel=hit.object.id && length>0 ? fmaxf(0,fraction-.001f/length) : fraction;
+		float travel=hit.surface && length>0 ? fmaxf(0,fraction-.001f/length) : fraction;
 		PangeaScriptVector3 moved={remaining.x*travel,remaining.y*travel,remaining.z*travel};
 		output->position.x+=moved.x; output->position.y+=moved.y; output->position.z+=moved.z;
 		bounds.min.x+=moved.x; bounds.min.y+=moved.y; bounds.min.z+=moved.z;
 		bounds.max.x+=moved.x; bounds.max.y+=moved.y; bounds.max.z+=moved.z;
-		if (!hit.object.id) break;
+		if (!hit.surface) break;
 		output->contacts[output->contactCount++]=hit;
 		remaining.x*=1-fraction; remaining.y*=1-fraction; remaining.z*=1-fraction;
 		float inward=remaining.x*hit.normal.x+remaining.y*hit.normal.y+remaining.z*hit.normal.z;
@@ -3365,10 +3622,25 @@ static PangeaScriptStatus plan_kinematic_move(PangeaScriptObjectHandle handle, c
 
 PangeaScriptStatus PangeaScript_MoveKinematic(PangeaScriptObjectHandle handle, const PangeaScriptVector3* delta, const char* category, PangeaScriptKinematicResult* output)
 {
+	PangeaScriptVector3 before = {0};
+	(void)PangeaScript_GetObjectPosition(handle, &before);
 	PangeaScriptStatus status=reject_networked_execution();
 	if (status==PANGEA_SCRIPT_OK) status=plan_kinematic_move(handle,delta,category,output);
-	record_command("pangea.object.moveKinematic",handle,status);
+	RegisteredObject* object = resolve_registered_object(handle);
+	if (status == PANGEA_SCRIPT_OK && object && object->ops && object->ops->setVelocity &&
+		gHasCurrentCallbackFrame && gCurrentCallbackFrame.deltaSeconds > 0)
+	{
+		float seconds = gCurrentCallbackFrame.deltaSeconds;
+		object->kinematicDelta.x+=output->position.x-before.x;
+		object->kinematicDelta.y+=output->position.y-before.y;
+		object->kinematicDelta.z+=output->position.z-before.z;
+		PangeaScriptVector3 velocity = {object->kinematicDelta.x/seconds,
+			object->kinematicDelta.y/seconds, object->kinematicDelta.z/seconds};
+		(void)object->ops->setVelocity(object->nativeObject, &velocity);
+		object->kinematicVelocity = true;
+	}
 	set_error(status,status==PANGEA_SCRIPT_OK ? "" : "Kinematic movement requires script ownership, valid bounds and a complete collision query");
+	PangeaScript_RecordCommandWithMessage("pangea.object.moveKinematic",handle,status,gLastError);
 	return status;
 }
 
@@ -3380,7 +3652,7 @@ void PangeaScript_UpdateAttachments(void)
 
 bool PangeaScript_DeleteObject(PangeaScriptObjectHandle handle)
 {
-	RegisteredObject* object = resolve_object(handle);
+	RegisteredObject* object = resolve_registered_object(handle);
 	if (!object)
 		return finish_object_command("pangea.object.delete", handle, false, PANGEA_SCRIPT_BAD_ARGUMENT, "Object handle is unknown or stale");
 	const char* category=PangeaScript_GetObjectCategory(handle);
@@ -3398,7 +3670,7 @@ bool PangeaScript_DeleteObject(PangeaScriptObjectHandle handle)
 			? gCurrentCallbackFrame
 			: (gHasLastFrameContext ? gLastFrameContext : (PangeaScriptFrameContext){0});
 		(void) PangeaScript_CallObjectEvent(handle, &destroyFrame, "destroy");
-		object = resolve_object(handle);
+		object = resolve_registered_object(handle);
 		if (!object)
 		{
 			set_error(PANGEA_SCRIPT_OK, "");
@@ -3406,13 +3678,17 @@ bool PangeaScript_DeleteObject(PangeaScriptObjectHandle handle)
 		}
 	}
 
+	observe_object_death(handle,object);
+	if (!object->removalReason) object->removalReason=gRemovalReason ? gRemovalReason : object->deathNotified ? "killed" : "script-deleted";
 	bool deleted = object->ops->deleteObject(object->nativeObject);
-	if (deleted && resolve_object(handle) == object)
+	if (deleted && resolve_registered_object(handle) == object)
 	{
+		queue_object_notice(handle, false, object->removalReason);
 		cleanup_owned_children(handle);
 		release_scripted_object_state(object);
 		if (gBackend)
 			PangeaScriptBackend_ClearObjectState(gBackend, handle);
+		clear_trigger_contacts_for_handle(handle);
 		clear_registered_object(object);
 	}
 	return finish_object_command("pangea.object.delete", handle, deleted, PANGEA_SCRIPT_RUNTIME_ERROR, "Native object rejected the deletion command");
@@ -3422,12 +3698,29 @@ PangeaScriptStatus PangeaScript_RegisterNativeItems(const PangeaScriptNativeItem
 {
 	if (count < 0 || count > PANGEA_SCRIPT_MAX_NATIVE_ITEMS || (count > 0 && !items))
 	{
-		set_error(PANGEA_SCRIPT_BAD_ARGUMENT, "Native item registration is incomplete");
+		char message[128];
+		snprintf(message, sizeof(message), "Native item registration count %d must fit 0..%d and include its records", count, PANGEA_SCRIPT_MAX_NATIVE_ITEMS);
+		set_error(PANGEA_SCRIPT_BAD_ARGUMENT, message);
 		return PANGEA_SCRIPT_BAD_ARGUMENT;
 	}
 
 	for (int i = 0; i < count; i++)
 	{
+		if (items[i].modelRequirementCount<0 || items[i].modelRequirementCount>PANGEA_SCRIPT_MAX_NATIVE_MODEL_REQUIREMENTS ||
+			(items[i].modelRequirementCount>0 && !items[i].modelRequirements))
+		{
+			set_error(PANGEA_SCRIPT_BAD_ARGUMENT,"Native model requirements must provide at most 16 ranges");
+			return PANGEA_SCRIPT_BAD_ARGUMENT;
+		}
+		for (int j=0;j<items[i].modelRequirementCount;j++)
+		{
+			const PangeaScriptNativeModelRequirement* model=&items[i].modelRequirements[j];
+			if (model->group<0 || model->firstType<0 || model->lastType<model->firstType || model->lastType-model->firstType>512)
+			{
+				set_error(PANGEA_SCRIPT_BAD_ARGUMENT,"Native model requirement ranges must be nonnegative, ordered and bounded to 513 models");
+				return PANGEA_SCRIPT_BAD_ARGUMENT;
+			}
+		}
 		if (!items[i].id || !items[i].id[0] || !items[i].category || !items[i].category[0] ||
 			!items[i].dependencySummary || !items[i].dependencySummary[0] || items[i].nativeType < 0)
 		{
@@ -3456,11 +3749,18 @@ PangeaScriptStatus PangeaScript_RegisterNativeItems(const PangeaScriptNativeItem
 	for (int i = 0; i < count; i++)
 	{
 		gNativeItemStrings[i] = gPendingNativeItemStrings[i];
+		if (items[i].actorRequirements)
+			gNativeActorRequirements[i] = *items[i].actorRequirements;
+		if (items[i].modelRequirementCount>0)
+			memcpy(gNativeModelRequirements[i],items[i].modelRequirements,sizeof(PangeaScriptNativeModelRequirement)*items[i].modelRequirementCount);
 		gNativeItems[i] = (PangeaScriptNativeItem){
 			.id = gNativeItemStrings[i].id,
 			.nativeType = items[i].nativeType,
 			.category = gNativeItemStrings[i].category,
 			.dependencySummary = gNativeItemStrings[i].dependencySummary,
+			.actorRequirements = items[i].actorRequirements ? &gNativeActorRequirements[i] : NULL,
+			.modelRequirements = items[i].modelRequirementCount>0 ? gNativeModelRequirements[i] : NULL,
+			.modelRequirementCount = items[i].modelRequirementCount,
 		};
 	}
 	gNativeItemCount = count;
@@ -3516,38 +3816,14 @@ const PangeaScriptObjectEventDescriptor* PangeaScript_GetObjectEventDescriptor(i
 	return &gObjectEventDescriptors[index];
 }
 
-void PangeaScript_ResetCommandTrace(void)
-{
-	gCommandTrace.commandCount = 0;
-	gCommandTrace.hash = 0x811c9dc5u;
-	gCommandTrace.entryCount = 0;
-	gCommandTrace.overflow = false;
-	memset(gCommandTraceEntries, 0, sizeof(gCommandTraceEntries));
-}
-
+#ifdef __EMSCRIPTEN__
+EMSCRIPTEN_KEEPALIVE
+#endif
 void PangeaScript_ResetLifecycleTrace(void)
 {
-	gLifecycleTrace.eventCount = 0;
-	gLifecycleTrace.entryCount = 0;
-	gLifecycleTrace.overflow = false;
-	memset(gLifecycleTraceEntries, 0, sizeof(gLifecycleTraceEntries));
+	PangeaScriptTrace_ResetLifecycle();
 	gLastFrameContext = (PangeaScriptFrameContext){0};
 	gHasLastFrameContext = false;
-}
-
-void PangeaScript_GetLifecycleTrace(PangeaScriptLifecycleTrace* outTrace)
-{
-	if (!outTrace)
-		return;
-	*outTrace = gLifecycleTrace;
-}
-
-bool PangeaScript_GetLifecycleTraceEntry(int index, PangeaScriptLifecycleTraceEntry* outEntry)
-{
-	if (!outEntry || index < 0 || (uint32_t)index >= gLifecycleTrace.entryCount)
-		return false;
-	*outEntry = gLifecycleTraceEntries[index];
-	return true;
 }
 
 PangeaScriptStatus PangeaScript_CompareLifecycleTrace(
@@ -3556,69 +3832,16 @@ PangeaScriptStatus PangeaScript_CompareLifecycleTrace(
 	uint32_t expectedEntryCount,
 	PangeaScriptLifecycleTraceComparison* outComparison)
 {
-	uint32_t sharedEntryCount;
-	if (!expectedTrace || !outComparison || expectedEntryCount > PANGEA_SCRIPT_LIFECYCLE_TRACE_CAPACITY ||
-		expectedTrace->entryCount != expectedEntryCount || (expectedEntryCount > 0 && !expectedEntries))
+	PangeaScriptStatus status = PangeaScriptTrace_CompareLifecycle(
+		expectedTrace, expectedEntries, expectedEntryCount, false, outComparison);
+	if (status != PANGEA_SCRIPT_OK)
 	{
 		set_diagnostic_error(PANGEA_SCRIPT_BAD_ARGUMENT, "Lifecycle trace comparison received invalid bounded entries");
 		return PANGEA_SCRIPT_BAD_ARGUMENT;
 	}
 
-	memset(outComparison, 0, sizeof(*outComparison));
-	outComparison->matches = true;
-	outComparison->firstMismatchIndex = UINT32_MAX;
-	outComparison->expectedEventCount = expectedTrace->eventCount;
-	outComparison->actualEventCount = gLifecycleTrace.eventCount;
-	sharedEntryCount = expectedEntryCount < gLifecycleTrace.entryCount ? expectedEntryCount : gLifecycleTrace.entryCount;
-	if (expectedTrace->eventCount != gLifecycleTrace.eventCount ||
-		expectedTrace->entryCount != gLifecycleTrace.entryCount ||
-		expectedTrace->overflow != gLifecycleTrace.overflow)
-		outComparison->matches = false;
-
-	for (uint32_t index = 0; index < sharedEntryCount; index++)
-	{
-		const PangeaScriptLifecycleTraceEntry* expected = &expectedEntries[index];
-		const PangeaScriptLifecycleTraceEntry* actual = &gLifecycleTraceEntries[index];
-		if (strcmp(expected->eventId, actual->eventId) == 0 &&
-			strcmp(expected->applicationPhase, actual->applicationPhase) == 0 &&
-			expected->order == actual->order && expected->target.id == actual->target.id &&
-			expected->target.generation == actual->target.generation && expected->status == actual->status)
-			continue;
-		if (outComparison->firstMismatchIndex == UINT32_MAX)
-		{
-			outComparison->firstMismatchIndex = index;
-			snprintf(outComparison->expectedEventId, sizeof(outComparison->expectedEventId), "%s", expected->eventId);
-			snprintf(outComparison->actualEventId, sizeof(outComparison->actualEventId), "%s", actual->eventId);
-			outComparison->expectedTarget = expected->target;
-			outComparison->actualTarget = actual->target;
-			outComparison->expectedStatus = expected->status;
-			outComparison->actualStatus = actual->status;
-		}
-		outComparison->matches = false;
-	}
-	if (!outComparison->matches && outComparison->firstMismatchIndex == UINT32_MAX)
-		outComparison->firstMismatchIndex = sharedEntryCount;
 	set_error(PANGEA_SCRIPT_OK, "");
 	return PANGEA_SCRIPT_OK;
-}
-
-static uint32_t normalized_trace_target(
-	PangeaScriptObjectHandle target,
-	PangeaScriptObjectHandle* targets,
-	uint32_t* targetCount)
-{
-	if (target.id <= 0 || target.generation == 0)
-		return 0;
-	for (uint32_t index = 0; index < *targetCount; index++)
-	{
-		if (targets[index].id == target.id && targets[index].generation == target.generation)
-			return index + 1;
-	}
-	if (*targetCount >= PANGEA_SCRIPT_LIFECYCLE_TRACE_CAPACITY)
-		return UINT32_MAX;
-	targets[*targetCount] = target;
-	(*targetCount)++;
-	return *targetCount;
 }
 
 PangeaScriptStatus PangeaScript_CompareNormalizedLifecycleTrace(
@@ -3627,70 +3850,16 @@ PangeaScriptStatus PangeaScript_CompareNormalizedLifecycleTrace(
 	uint32_t expectedEntryCount,
 	PangeaScriptLifecycleTraceComparison* outComparison)
 {
-	PangeaScriptObjectHandle expectedTargets[PANGEA_SCRIPT_LIFECYCLE_TRACE_CAPACITY];
-	PangeaScriptObjectHandle actualTargets[PANGEA_SCRIPT_LIFECYCLE_TRACE_CAPACITY];
-	uint32_t expectedTargetCount = 0;
-	uint32_t actualTargetCount = 0;
-	uint32_t sharedEntryCount;
-	if (!expectedTrace || !outComparison || expectedEntryCount > PANGEA_SCRIPT_LIFECYCLE_TRACE_CAPACITY ||
-		expectedTrace->entryCount != expectedEntryCount || (expectedEntryCount > 0 && !expectedEntries))
+	PangeaScriptStatus status = PangeaScriptTrace_CompareLifecycle(
+		expectedTrace, expectedEntries, expectedEntryCount, true, outComparison);
+	if (status != PANGEA_SCRIPT_OK)
 	{
 		set_diagnostic_error(PANGEA_SCRIPT_BAD_ARGUMENT, "Normalized lifecycle trace comparison received invalid bounded entries");
 		return PANGEA_SCRIPT_BAD_ARGUMENT;
 	}
 
-	memset(outComparison, 0, sizeof(*outComparison));
-	outComparison->matches = true;
-	outComparison->firstMismatchIndex = UINT32_MAX;
-	outComparison->expectedEventCount = expectedTrace->eventCount;
-	outComparison->actualEventCount = gLifecycleTrace.eventCount;
-	sharedEntryCount = expectedEntryCount < gLifecycleTrace.entryCount ? expectedEntryCount : gLifecycleTrace.entryCount;
-	if (expectedTrace->eventCount != gLifecycleTrace.eventCount ||
-		expectedTrace->entryCount != gLifecycleTrace.entryCount ||
-		expectedTrace->overflow != gLifecycleTrace.overflow)
-		outComparison->matches = false;
-
-	for (uint32_t index = 0; index < sharedEntryCount; index++)
-	{
-		const PangeaScriptLifecycleTraceEntry* expected = &expectedEntries[index];
-		const PangeaScriptLifecycleTraceEntry* actual = &gLifecycleTraceEntries[index];
-		uint32_t expectedTarget = normalized_trace_target(expected->target, expectedTargets, &expectedTargetCount);
-		uint32_t actualTarget = normalized_trace_target(actual->target, actualTargets, &actualTargetCount);
-		if (strcmp(expected->eventId, actual->eventId) == 0 &&
-			strcmp(expected->applicationPhase, actual->applicationPhase) == 0 &&
-			expectedTarget == actualTarget && expected->status == actual->status)
-			continue;
-		if (outComparison->firstMismatchIndex == UINT32_MAX)
-		{
-			outComparison->firstMismatchIndex = index;
-			snprintf(outComparison->expectedEventId, sizeof(outComparison->expectedEventId), "%s", expected->eventId);
-			snprintf(outComparison->actualEventId, sizeof(outComparison->actualEventId), "%s", actual->eventId);
-			outComparison->expectedTarget = expected->target;
-			outComparison->actualTarget = actual->target;
-			outComparison->expectedStatus = expected->status;
-			outComparison->actualStatus = actual->status;
-		}
-		outComparison->matches = false;
-	}
-	if (!outComparison->matches && outComparison->firstMismatchIndex == UINT32_MAX)
-		outComparison->firstMismatchIndex = sharedEntryCount;
 	set_error(PANGEA_SCRIPT_OK, "");
 	return PANGEA_SCRIPT_OK;
-}
-
-void PangeaScript_GetCommandTrace(PangeaScriptCommandTrace* outTrace)
-{
-	if (!outTrace)
-		return;
-	*outTrace = gCommandTrace;
-}
-
-bool PangeaScript_GetCommandTraceEntry(int index, PangeaScriptCommandTraceEntry* outEntry)
-{
-	if (!outEntry || index < 0 || (uint32_t)index >= gCommandTrace.entryCount)
-		return false;
-	*outEntry = gCommandTraceEntries[index];
-	return true;
 }
 
 PangeaScriptStatus PangeaScript_CompareCommandTrace(
@@ -3699,58 +3868,14 @@ PangeaScriptStatus PangeaScript_CompareCommandTrace(
 	uint32_t expectedEntryCount,
 	PangeaScriptCommandTraceComparison* outComparison)
 {
-	uint32_t sharedEntryCount;
-
-	if (!expectedTrace || !outComparison || expectedEntryCount > PANGEA_SCRIPT_COMMAND_TRACE_CAPACITY ||
-		expectedTrace->entryCount != expectedEntryCount || (expectedEntryCount > 0 && !expectedEntries))
+	PangeaScriptStatus status = PangeaScriptTrace_CompareCommand(
+		expectedTrace, expectedEntries, expectedEntryCount, outComparison);
+	if (status != PANGEA_SCRIPT_OK)
 	{
 		set_diagnostic_error(PANGEA_SCRIPT_BAD_ARGUMENT, "Command trace comparison received invalid bounded entries");
 		return PANGEA_SCRIPT_BAD_ARGUMENT;
 	}
 
-	memset(outComparison, 0, sizeof(*outComparison));
-	outComparison->matches = true;
-	outComparison->firstMismatchIndex = UINT32_MAX;
-	outComparison->expectedCommandCount = expectedTrace->commandCount;
-	outComparison->actualCommandCount = gCommandTrace.commandCount;
-	outComparison->expectedHash = expectedTrace->hash;
-	outComparison->actualHash = gCommandTrace.hash;
-	sharedEntryCount = expectedEntryCount < gCommandTrace.entryCount ? expectedEntryCount : gCommandTrace.entryCount;
-
-	if (expectedTrace->commandCount != gCommandTrace.commandCount ||
-		expectedTrace->hash != gCommandTrace.hash ||
-		expectedTrace->entryCount != gCommandTrace.entryCount ||
-		expectedTrace->overflow != gCommandTrace.overflow)
-	{
-		outComparison->matches = false;
-	}
-
-	for (uint32_t index = 0; index < sharedEntryCount; index++)
-	{
-		const PangeaScriptCommandTraceEntry* expected = &expectedEntries[index];
-		const PangeaScriptCommandTraceEntry* actual = &gCommandTraceEntries[index];
-		if (strcmp(expected->commandId, actual->commandId) == 0 &&
-			strcmp(expected->applicationPhase, actual->applicationPhase) == 0 &&
-			expected->order == actual->order &&
-			expected->target.id == actual->target.id &&
-			expected->target.generation == actual->target.generation &&
-			expected->status == actual->status)
-			continue;
-		if (outComparison->firstMismatchIndex == UINT32_MAX)
-		{
-			outComparison->firstMismatchIndex = index;
-			snprintf(outComparison->expectedCommandId, sizeof(outComparison->expectedCommandId), "%s", expected->commandId);
-			snprintf(outComparison->actualCommandId, sizeof(outComparison->actualCommandId), "%s", actual->commandId);
-			outComparison->expectedTarget = expected->target;
-			outComparison->actualTarget = actual->target;
-			outComparison->expectedStatus = expected->status;
-			outComparison->actualStatus = actual->status;
-		}
-		outComparison->matches = false;
-	}
-
-	if (!outComparison->matches && outComparison->firstMismatchIndex == UINT32_MAX && expectedEntryCount != gCommandTrace.entryCount)
-		outComparison->firstMismatchIndex = sharedEntryCount;
 	set_error(PANGEA_SCRIPT_OK, "");
 	return PANGEA_SCRIPT_OK;
 }
@@ -3773,6 +3898,12 @@ int PangeaScript_ResolveNativeItemType(const char* id)
 
 PangeaScriptStatus PangeaScript_SpawnNative(const char* id, float x, float y, float z, const int params[4], PangeaScriptObjectHandle* outHandle)
 {
+	if (gRetiringRuntime)
+	{
+		if (outHandle) *outHandle = (PangeaScriptObjectHandle){0};
+		set_error(PANGEA_SCRIPT_INCOMPATIBLE_ITEM, "Cannot spawn objects while retiring the committed script runtime");
+		return PANGEA_SCRIPT_INCOMPATIBLE_ITEM;
+	}
 	if (!id || !id[0])
 	{
 		set_error(PANGEA_SCRIPT_BAD_ARGUMENT, "Native item ID is required");
@@ -3801,9 +3932,18 @@ PangeaScriptStatus PangeaScript_SpawnNative(const char* id, float x, float y, fl
 	{
 		if (outHandle)
 			*outHandle = (PangeaScriptObjectHandle){0};
+		PangeaScriptObjectHandle costOwner = {0};
+		PangeaScriptBackend_GetCallbackOwner(gBackend, &costOwner);
+		PangeaNativeMeasurement cost = PangeaNativeCosts_Begin(PANGEA_NATIVE_SPAWN, PangeaScriptBackend_GetCallbackSource(gBackend), costOwner);
 		PangeaScriptStatus status = gGameInfo.spawnNative(id, x, y, z, params, outHandle);
+		PangeaNativeCosts_End(cost);
 		if (status == PANGEA_SCRIPT_OK)
+		{
+			RegisteredObject* object = outHandle ? resolve_registered_object(*outHandle) : NULL;
+			if (object) object->scriptCreated = true;
+			if (outHandle) assign_spawned_object_owner(*outHandle);
 			set_error(status, "");
+		}
 		else if (status == PANGEA_SCRIPT_INCOMPATIBLE_ITEM)
 		{
 			char message[256];
@@ -3864,11 +4004,13 @@ void PangeaScript_GetStatusInfo(PangeaScriptStatusInfo* outInfo)
 		return;
 
 	outInfo->enabled = gInitialized;
-	outInfo->configLoaded = gConfigPath[0] != '\0';
+	outInfo->configLoaded = gConfigLoaded;
 	outInfo->bundleLoaded = gScriptLoaded;
-	snprintf(outInfo->activeScriptPath, sizeof(outInfo->activeScriptPath), "%s", gStartupScriptPath[0] ? gStartupScriptPath : "Data/Scripts/dist/main.lua");
+	snprintf(outInfo->activeScriptPath, sizeof(outInfo->activeScriptPath), "%s", gActiveScriptPath);
 	snprintf(outInfo->lastError, sizeof(outInfo->lastError), "%s", gLastError[0] ? gLastError : gLastRuntimeError);
 	outInfo->errorCount = gErrorCount;
+	outInfo->commandRejections = gCommandRejectionCount;
+	outInfo->callbackFailures = gCallbackFailureCount;
 	outInfo->budgetExceededCount = gBudgetExceededCount;
 	outInfo->hooksCalledCount = gHooksCalledCount;
 	outInfo->scriptsDisabled = gScriptsDisabled;
@@ -3882,7 +4024,7 @@ bool PangeaScript_GetStatusEnabled(void) { return gInitialized; }
 #ifdef __EMSCRIPTEN__
 EMSCRIPTEN_KEEPALIVE
 #endif
-bool PangeaScript_GetStatusConfigLoaded(void) { return gConfigPath[0] != '\0'; }
+bool PangeaScript_GetStatusConfigLoaded(void) { return gConfigLoaded; }
 
 #ifdef __EMSCRIPTEN__
 EMSCRIPTEN_KEEPALIVE
@@ -3892,7 +4034,7 @@ bool PangeaScript_GetStatusBundleLoaded(void) { return gScriptLoaded; }
 #ifdef __EMSCRIPTEN__
 EMSCRIPTEN_KEEPALIVE
 #endif
-const char* PangeaScript_GetStatusActiveScriptPath(void) { return gStartupScriptPath[0] ? gStartupScriptPath : "Data/Scripts/dist/main.lua"; }
+const char* PangeaScript_GetStatusActiveScriptPath(void) { return gActiveScriptPath; }
 
 #ifdef __EMSCRIPTEN__
 EMSCRIPTEN_KEEPALIVE
@@ -3922,39 +4064,9 @@ bool PangeaScript_GetStatusScriptsDisabled(void) { return gScriptsDisabled; }
 #ifdef __EMSCRIPTEN__
 EMSCRIPTEN_KEEPALIVE
 #endif
-const char* PangeaScript_GetStatusLifecycleTraceJSON(void)
-{
-	static char json[PANGEA_SCRIPT_LIFECYCLE_TRACE_CAPACITY * 256];
-	int offset = 0;
-	int written;
-	json[0] = '\0';
-	written = snprintf(json, sizeof(json), "{\"eventCount\":%u,\"entryCount\":%u,\"overflow\":%s,\"entries\":[",
-		gLifecycleTrace.eventCount, gLifecycleTrace.entryCount, gLifecycleTrace.overflow ? "true" : "false");
-	if (written < 0 || (size_t)written >= sizeof(json))
-		return "{\"eventCount\":0,\"entryCount\":0,\"overflow\":true,\"entries\":[]}";
-	offset = written;
-	for (uint32_t index = 0; index < gLifecycleTrace.entryCount; index++)
-	{
-		const PangeaScriptLifecycleTraceEntry* entry = &gLifecycleTraceEntries[index];
-		written = snprintf(json + offset, sizeof(json) - (size_t)offset,
-			"%s{\"eventId\":\"%s\",\"applicationPhase\":\"%s\",\"order\":%u,\"targetId\":%d,\"targetGeneration\":%u,\"status\":%d}",
-			index == 0 ? "" : ",", entry->eventId, entry->applicationPhase, entry->order,
-			entry->target.id, entry->target.generation, entry->status);
-		if (written < 0 || (size_t)written >= sizeof(json) - (size_t)offset)
-		{
-			json[0] = '\0';
-			return "{\"eventCount\":0,\"entryCount\":0,\"overflow\":true,\"entries\":[]}";
-		}
-		offset += written;
-	}
-	(void) snprintf(json + offset, sizeof(json) - (size_t)offset, "]}");
-	return json;
-}
-
-#ifdef __EMSCRIPTEN__
-EMSCRIPTEN_KEEPALIVE
-#endif
 uint32_t PangeaScript_GetRuntimeFingerprint(void) { return gRuntimeFingerprint; }
+
+#include "pangea_script_inspector.inc"
 
 #ifdef __EMSCRIPTEN__
 EMSCRIPTEN_KEEPALIVE
@@ -4056,8 +4168,13 @@ int PangeaScript_ProbeScriptedObjectJS(const char* id, float x, float y, float z
 {
 	PangeaScriptObjectHandle handle = {0, 0};
 	PangeaScriptStatus status = PangeaScript_RegisterScriptedObject(id, x, y, z, &handle);
-	if (status == PANGEA_SCRIPT_OK && !PangeaScript_DeleteObject(handle))
-		return (int)PANGEA_SCRIPT_RUNTIME_ERROR;
+	if (status != PANGEA_SCRIPT_OK) return (int)status;
+	PangeaScriptFrameContext frame = gHasCurrentCallbackFrame ? gCurrentCallbackFrame
+		: gHasLastFrameContext ? gLastFrameContext : (PangeaScriptFrameContext){0};
+	PangeaScriptObjectFrameResult result;
+	status = PangeaScript_CallObjectFrame(handle, &frame, &result);
+	if (PangeaScript_ObjectExists(handle) && !PangeaScript_DeleteObject(handle) && status == PANGEA_SCRIPT_OK)
+		status = PANGEA_SCRIPT_RUNTIME_ERROR;
 	return (int)status;
 }
 
@@ -4094,6 +4211,10 @@ void* gPangeaScriptPreserveStatus[] = {
 	(void*)PangeaScript_GetStatusHooksCalledCount,
 	(void*)PangeaScript_GetStatusScriptsDisabled,
 	(void*)PangeaScript_GetStatusLifecycleTraceJSON,
+	(void*)PangeaScript_GetStatusInspectorJSON,
+	(void*)PangeaScript_GetObjectInspectorPageJSON,
+	(void*)PangeaScript_GetObjectInspectorJSON,
+	(void*)PangeaScript_GetObjectStateInspectorJSON,
 	(void*)PangeaScript_GetRuntimeFingerprint,
 	(void*)PangeaScript_LogJS,
 	(void*)PangeaScript_GetObjectPositionJS,

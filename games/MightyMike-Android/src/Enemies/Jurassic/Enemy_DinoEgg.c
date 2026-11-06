@@ -139,7 +139,7 @@ void MakeHatchling(short x, short y)
 {
 register	ObjNode		*newObj;
 
-	if (gNumEnemies >= 15)					// check # enemies
+	if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemies >= 15)
 		return;
 
 	newObj = MakeNewShape(GroupNum_DinoEgg,ObjType_DinoEgg,DINOEGG_SUB_HATCHLING_RIGHT,

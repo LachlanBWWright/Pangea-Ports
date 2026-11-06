@@ -40,6 +40,13 @@ Boolean IsSkeletonTypeLoaded(short skeletonType)
 	return skeletonType >= 0 && skeletonType < MAX_SKELETON_TYPES && gLoadedSkeletonsList[skeletonType] != nil;
 }
 
+Boolean IsSkeletonAnimationValid(int skeletonType, int animation)
+{
+	return skeletonType >= 0 && skeletonType < MAX_SKELETON_TYPES
+		&& gLoadedSkeletonsList[skeletonType] && animation >= 0
+		&& animation < gLoadedSkeletonsList[skeletonType]->NumAnims;
+}
+
 static short	    gNumDecomposedTriMeshesInSkeleton[MAX_SKELETON_TYPES];
 MOVertexArrayData	**gLocalTriMeshesOfSkelType = nil;
 

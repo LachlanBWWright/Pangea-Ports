@@ -67,7 +67,12 @@ void LoadGrouped3DMF(FSSpec *spec, Byte groupNum)
 
 			/* LOAD NEW GEOMETRY */
 
+#ifdef PANGEA_ENABLE_SCRIPTING
+	extern TQ3MetaFile* NanosaurScript_Read3DMF(const FSSpec* spec);
+	TQ3MetaFile* the3DMFFile = NanosaurScript_Read3DMF(spec);
+#else
 	TQ3MetaFile* the3DMFFile = Q3MetaFile_Load3DMF(spec);
+#endif
 	GAME_ASSERT(the3DMFFile);
 
 	gObjectGroupFile[groupNum] = the3DMFFile;

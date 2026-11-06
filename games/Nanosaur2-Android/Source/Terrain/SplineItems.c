@@ -158,7 +158,6 @@ SplinePointType	*points;
 			}
 			if (Nanosaur2Script_OnSplineItem(itemPtr, gLevelNum, (int)s))
 			{
-				itemPtr->flags |= ITEM_FLAGS_INUSE;
 				continue;
 			}
 #endif
@@ -423,10 +422,15 @@ ObjNode	*theNode;
 		theNode = gSplineObjectList[i];
 		if (theNode)
 		{
+			uint32_t cookie = theNode->Cookie;
 #ifdef PANGEA_ENABLE_SCRIPTING
+			if (theNode->ScriptDeleteRequested)
+			{
+				DeleteObject(theNode);
+				continue;
+			}
 			if (theNode->ScriptActiveStateInitialized && !theNode->ScriptActive)
 			{
-				if (theNode->ScriptDeleteRequested) DeleteObject(theNode);
 				continue;
 			}
 #endif
@@ -445,6 +449,8 @@ ObjNode	*theNode;
 #endif
 					theNode->SplineMoveCall(theNode);
 			}
+			if (gSplineObjectList[i] != theNode || theNode->Cookie != cookie)
+				continue;
 
 				/* UPDATE SKELETON'S MESH */
 

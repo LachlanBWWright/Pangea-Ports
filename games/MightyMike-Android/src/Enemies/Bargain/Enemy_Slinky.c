@@ -52,7 +52,7 @@ Boolean AddEnemy_Slinky(ObjectEntryType *itemPtr)
 register	ObjNode		*newObj;
 short			animNum;
 
-	if (gNumEnemies >= MAX_ENEMIES)					// check # enemies
+	if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemies >= MAX_ENEMIES)
 		return(false);
 
 	animNum = GuessSlinkyAnim(0,itemPtr->x,itemPtr->y);

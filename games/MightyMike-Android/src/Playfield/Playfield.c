@@ -907,7 +907,6 @@ Boolean		flag;
 #ifdef PANGEA_ENABLE_SCRIPTING
 						if (MikeScript_OnMapItem(itemPtr, gSceneNum, gAreaNum, (int)originalType))
 						{
-							itemPtr->type |= ITEM_IN_USE;
 							itemPtr++;
 							if ((Ptr) itemPtr > gMaxItemAddress)
 								break;
@@ -1294,6 +1293,11 @@ Boolean MightyMikeSpawnItem(int type, ObjectEntryType* itemPtr)
 		return false;
 	itemPtr->type = (int16_t) type;
 	return gItemAddPtrs[type](itemPtr);
+}
+
+int MightyMikeHasNativeConstructor(int type)
+{
+	return type>=0 && type<(int)(sizeof(gItemAddPtrs)/sizeof(gItemAddPtrs[0])) && gItemAddPtrs[type]!=NilAdd;
 }
 
 

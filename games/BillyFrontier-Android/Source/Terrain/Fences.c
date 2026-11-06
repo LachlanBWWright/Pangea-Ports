@@ -75,6 +75,8 @@ static const float			gFenceHeight[] =
 	200,					// picket
 };
 
+#include "../../../../shared/script/pangea_native_fence_height.inc"
+
 static const float			gFenceSink[] =
 {
 	FENCE_SINK_FACTOR,		// wood

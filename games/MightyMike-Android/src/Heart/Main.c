@@ -1060,13 +1060,7 @@ short	maxScenes;
 		for (gAreaNum = gStartingArea; gAreaNum < 3; gAreaNum++)
 		{
 			gStartingArea = 0;									// reset starting area, so next level will start @ 0
-			DoOverheadMap();									// show the overhead map
-			if (gAbortDemoFlag)
-				goto game_over;
-
-			if (gAreaNum == 0)
-				DoSceneScreen();								// if 1st area, show the Scene/World intro
-
+			ShowAreaIntro(gAreaNum);
 			if (gAbortDemoFlag)
 				goto game_over;
 

@@ -78,7 +78,7 @@ Byte		animNum;
 						/* ADD WALKING CAVEMAN */
 						/***********************/
 
-			if (gNumEnemies >= MAX_ENEMIES)			// check # enemies
+			if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemies >= MAX_ENEMIES)
 				return(false);
 
 			newObj = MakeNewShape(GroupNum_Caveman,ObjType_Caveman,SUB_WALK_RIGHT,itemPtr->x,
@@ -99,7 +99,7 @@ Byte		animNum;
 					/* ADD BONE THROWING CAVEMAN */
 					/*****************************/
 
-			if (gNumEnemies >= MAX_ENEMIES)			// check # enemies
+			if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemies >= MAX_ENEMIES)
 				return(false);
 
 			newObj = MakeNewShape(GroupNum_Caveman,ObjType_Caveman,SUB_WALK_RIGHT,itemPtr->x,

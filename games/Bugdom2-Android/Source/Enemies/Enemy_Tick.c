@@ -773,6 +773,9 @@ static Boolean HurtTick(ObjNode *enemy, float damage)
 
 static void KillTick(ObjNode *enemy)
 {
+#ifdef PANGEA_ENABLE_SCRIPTING
+	PangeaScript_MarkObjectDead((PangeaScriptObjectHandle){enemy->ScriptObjectID, enemy->ScriptObjectGeneration});
+#endif
 	enemy->CType 				= CTYPE_MISC;				// no longer an enemy
 	enemy->HurtCallback 		= nil;
 	enemy->GotKickedCallback 	= nil;

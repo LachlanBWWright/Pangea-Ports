@@ -363,6 +363,9 @@ static Boolean RamphorHitByWeaponCallback(ObjNode *bullet, ObjNode *enemy, OGLPo
 
 static void KillRamphor(ObjNode *enemy)
 {
+#ifdef PANGEA_ENABLE_SCRIPTING
+	PangeaScript_MarkObjectDead((PangeaScriptObjectHandle){enemy->ScriptObjectID, enemy->ScriptObjectGeneration});
+#endif
 //	PlayEffect3D(EFFECT_RAMPHORDEATH, &enemy->Coord);
 
 			/* SEE IF REMOVE FROM SPLINE */

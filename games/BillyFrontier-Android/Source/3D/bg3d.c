@@ -59,6 +59,7 @@ static MOMaterialObject		*gBG3D_CurrentMaterialObj;			// note: this variable con
 static MOVertexArrayObject	*gBG3D_CurrentGeometryObj;
 
 static BG3DFileContainer	*gBG3D_CurrentContainer;
+static short gBG3D_OpenFile = -1;
 
 
 BG3DFileContainer		*gBG3DContainerList[MAX_BG3D_GROUPS];
@@ -109,6 +110,7 @@ MOGroupData			*data;
 
 	if (FSpOpenDF(spec, fsRdPerm, &refNum) != noErr)
 		DoFatalAlert("ImportBG3D: FSpOpenDF failed");
+	gBG3D_OpenFile = refNum;
 
 	ReadBG3DHeader(refNum);	
 	ParseBG3DFile(refNum);
@@ -116,6 +118,7 @@ MOGroupData			*data;
 			/* CLOSE FILE */
 			
 	FSClose(refNum);
+	gBG3D_OpenFile = -1;
 	
 
 		/*********************************************/
@@ -204,7 +207,12 @@ MetaObjectPtr 	newObj;
 		count = sizeof(tag);
 		if (FSRead(refNum, &count, (Ptr) &tag) != noErr)
 			DoFatalAlert("ParseBG3DFile: FSRead failed");
-		tag = UnpackU32BE(&tag);
+		const uint8_t* tagBytes = (const uint8_t*)&tag;
+		tag = ((uint32_t)tagBytes[0] << 24) | ((uint32_t)tagBytes[1] << 16)
+			| ((uint32_t)tagBytes[2] << 8) | tagBytes[3];
+		if (((tag >= BG3D_TAGTYPE_VERTEXARRAY && tag <= BG3D_TAGTYPE_TRIANGLEARRAY)
+			|| tag == BG3D_TAGTYPE_BOUNDINGBOX) && !gBG3D_CurrentGeometryObj)
+			DoFatalAlert("BG3D: array without geometry");
 
 			/* HANDLE THE TAG */
 
@@ -284,6 +292,8 @@ static void ReadMaterialFlags(short refNum)
 long				count,i;
 MOMaterialData		data;
 uint32_t			flags;
+	if (gBG3D_CurrentContainer->numMaterials >= MAX_BG3D_MATERIALS)
+		DoFatalAlert("BG3D: material overflow");
 
 			/* READ FLAGS */
 		
@@ -427,6 +437,8 @@ MOMaterialData	*data;
 static void ReadGroup(void)
 {
 MOGroupObject	*newGroup;
+	if (gBG3D_GroupStackIndex >= BG3D_GROUP_STACK_SIZE - 1)
+		DoFatalAlert("BG3D: group overflow");
 
 			/* CREATE NEW GROUP OBJECT */
 			
@@ -490,9 +502,16 @@ MetaObjectPtr		newObj;
 			/* READ GEOMETRY HEADER */
 			
 	count = sizeof(BG3DGeometryHeader);
-	FSRead(refNum, &count, (Ptr) &geoHeader);		// read header
+	if (FSRead(refNum, &count, (Ptr) &geoHeader) != noErr || count != sizeof(geoHeader))
+		DoFatalAlert("BG3D: truncated geometry header");
 
 	UnpackStructs(">I i 4I III 4I", sizeof(BG3DGeometryHeader), 1, &geoHeader);
+	if (geoHeader.numMaterials < -1 || geoHeader.numMaterials > MAX_MATERIAL_LAYERS
+		|| geoHeader.numPoints > 1000000 || geoHeader.numTriangles > 1000000)
+		DoFatalAlert("BG3D: invalid geometry counts");
+	for (int layer = 0; layer < geoHeader.numMaterials; layer++)
+		if (geoHeader.layerMaterialNum[layer] >= (uint32_t)gBG3D_CurrentContainer->numMaterials)
+			DoFatalAlert("BG3D: invalid material index");
 
 		/******************************/
 		/* CREATE NEW GEOMETRY OBJECT */
@@ -910,6 +929,11 @@ int					i;
 
 void AbortBG3DImport(int groupNum)
 {
+	if (gBG3D_OpenFile >= 0)
+	{
+		FSClose(gBG3D_OpenFile);
+		gBG3D_OpenFile = -1;
+	}
 	if (groupNum < 0 || groupNum >= MAX_BG3D_GROUPS)
 		return;
 	if (gBG3DContainerList[groupNum] == nil && gBG3D_CurrentContainer != nil)

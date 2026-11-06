@@ -7,13 +7,22 @@
 #include <math.h>
 #include <float.h>
 #include <string.h>
+void PangeaScript_NotifyInteraction(const char* event, int player, PangeaScriptObjectHandle object)
+{
+	(void)event; (void)player; (void)object;
+}
 
 extern const PangeaScriptGameplayOps kNanosaur2ScriptGameplay;
+extern void TestNanosaur2WorldGeometry(void);
 extern ObjNode* CreateScriptTestEgg(TerrainItemEntryType* item);
 extern ObjNode* eggDestination;
 Byte gNumPlayers = 2;
 PlayerInfoType gPlayerInfo[MAX_PLAYERS];
 float** gMapYCoords;
+Byte** gMapSplitMode;
+FenceDefType* gFenceList;
+long gNumFences;
+float PangeaScript_NativeFenceHeight(int type) { return type == 0 ? 30 : 0; }
 long gTerrainTileWidth = 10, gTerrainTileDepth = 10;
 float gTerrainPolygonSize = 100;
 OGLVector3D gRecentTerrainNormal = {1, 0, 0};
@@ -269,5 +278,6 @@ int main(void)
 	actor.NumCollisionBoxes = 0;
 	assert(!Nanosaur2Script_ReadBounds(&actor, &liveBounds));
 	TestEggOperations();
+	TestNanosaur2WorldGeometry();
 	return 0;
 }

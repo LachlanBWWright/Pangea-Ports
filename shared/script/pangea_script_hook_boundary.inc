@@ -32,6 +32,10 @@ static PangeaScriptStatus run_hook_boundary(HookBoundary* boundary, int budget)
 {
 	PangeaScriptBackend* backend = boundary->backend;
 	if (!backend || !backend->lua) return PANGEA_SCRIPT_BAD_ARGUMENT;
+	unsigned int failureSerial = backend->failureSerial;
+	if (!backend->callbackDepth) backend->lastHookExecuted = false;
+	if (!admit_frame_instructions(backend, boundary->error, boundary->errorCapacity))
+		return PANGEA_SCRIPT_BUDGET_EXCEEDED;
 	lua_State* lua = backend->lua;
 	int stackTop = lua_gettop(lua);
 	if (!lua_checkstack(lua, 12))
@@ -62,7 +66,17 @@ static PangeaScriptStatus run_hook_boundary(HookBoundary* boundary, int budget)
 			? PANGEA_SCRIPT_BUDGET_EXCEEDED : PANGEA_SCRIPT_RUNTIME_ERROR;
 	}
 	lua_settop(lua, stackTop);
+	if (boundary->status != PANGEA_SCRIPT_OK && failureSerial == backend->failureSerial)
+	{
+		record_diagnostic_failure(backend, boundary->status == PANGEA_SCRIPT_BUDGET_EXCEEDED ? "budget-exceeded" : "callback-error", boundary->error);
+		backend->failureLocation = backend->lastCallbackLocation;
+	}
 	return boundary->status;
+}
+
+bool PangeaScriptBackend_LastHookExecuted(const PangeaScriptBackend* backend)
+{
+	return backend && backend->lastHookExecuted;
 }
 
 #define SIMPLE_HOOK(Name, Impl, Context, Qualifier, Budget) \
@@ -78,12 +92,39 @@ PangeaScriptStatus PangeaScriptBackend_##Name(PangeaScriptBackend* backend, Qual
 	return run_hook_boundary(&boundary, Budget); \
 }
 
-SIMPLE_HOOK(CallFrameHook, call_frame_impl, PangeaScriptFrameContext, const, PANGEA_LUA_FRAME_BUDGET)
 SIMPLE_HOOK(CallTerrainItemHook, call_terrain_impl, PangeaScriptTerrainItemContext, , PANGEA_LUA_EVENT_BUDGET)
 SIMPLE_HOOK(CallSplineItemHook, call_spline_impl, PangeaScriptSplineItemContext, , PANGEA_LUA_EVENT_BUDGET)
 SIMPLE_HOOK(CallMapItemHook, call_map_impl, PangeaScriptMapItemContext, , PANGEA_LUA_EVENT_BUDGET)
 SIMPLE_HOOK(CallDamageAppliedHook, call_damage_applied_impl, PangeaScriptDamageContext, const, PANGEA_LUA_EVENT_BUDGET)
 #undef SIMPLE_HOOK
+
+static void invoke_call_frame_impl(HookBoundary* boundary)
+{
+	boundary->status = call_frame_impl(boundary->backend, boundary->arguments, boundary->error, boundary->errorCapacity);
+}
+
+PangeaScriptStatus PangeaScriptBackend_CallFrameHook(PangeaScriptBackend* backend, const PangeaScriptFrameContext* context, char* error, int errorCapacity)
+{
+	if (!backend || !context) return PANGEA_SCRIPT_BAD_ARGUMENT;
+	if (!backend->callbackDepth && (!backend->hasFrameBudget ||
+		backend->budgetLevelNum != context->levelNum || backend->budgetFrameNum != context->frameNum))
+	{
+		backend->hasFrameBudget = true;
+		if (backend->frameDiagnostics.level >= 0)
+		{
+			backend->previousFrameDiagnostics = backend->frameDiagnostics;
+			backend->hasPreviousFrameDiagnostics = true;
+		}
+		memset(&backend->frameDiagnostics, 0, sizeof(backend->frameDiagnostics));
+		backend->frameDiagnostics.level = context->levelNum;
+		backend->frameDiagnostics.frame = context->frameNum;
+		backend->budgetLevelNum = context->levelNum;
+		backend->budgetFrameNum = context->frameNum;
+		backend->remainingFrameInstructions = PANGEA_LUA_AGGREGATE_FRAME_BUDGET;
+	}
+	HookBoundary boundary = {backend, invoke_call_frame_impl, (void*) context, error, errorCapacity, PANGEA_SCRIPT_OK};
+	return run_hook_boundary(&boundary, PANGEA_LUA_FRAME_BUDGET);
+}
 
 #define RESULT_HOOK(Name, Impl, Context, Result, Budget) \
 typedef struct Impl##_arguments { const Context* context; Result* result; } Impl##_arguments; \

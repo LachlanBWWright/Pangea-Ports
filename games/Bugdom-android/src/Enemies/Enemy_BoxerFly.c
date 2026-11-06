@@ -93,9 +93,9 @@ Boolean AddEnemy_BoxerFly(TerrainItemEntryType *itemPtr, long x, long z)
 {
 ObjNode	*newObj;
 
-	if (gNumEnemies >= MAX_ENEMIES)								// keep from getting absurd
+	if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemies >= MAX_ENEMIES)								// keep from getting absurd
 		return(false);
-	if (gNumEnemyOfKind[ENEMY_KIND_BOXERFLY] >= MAX_BOXERFLY)
+	if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemyOfKind[ENEMY_KIND_BOXERFLY] >= MAX_BOXERFLY)
 		return(false);
 
 				/* MAKE DEFAULT SKELETON ENEMY */
@@ -564,6 +564,9 @@ Boolean	killed = false;
 
 Boolean KillBoxerFly(ObjNode *theNode, float dx, float dy, float dz)
 {
+#ifdef PANGEA_ENABLE_SCRIPTING
+	PangeaScript_MarkObjectDead((PangeaScriptObjectHandle){theNode->ScriptObjectID, theNode->ScriptObjectGeneration});
+#endif
 		/* STOP BUZZ */
 		
 	if (theNode->EffectChannel != -1)

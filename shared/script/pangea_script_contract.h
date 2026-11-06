@@ -139,6 +139,7 @@
 	X("onObjectFrame") \
 	X("onPickupCollected") \
 	X("onTriggerEnter") \
+	X("onWeaponHit") \
 	X("onDamage") \
 	X("onDamageApplied") \
 	X("onPlayerSpawn") \
@@ -208,6 +209,9 @@
 #define PANGEA_SCRIPT_MIGHTY_MIKE_CAPABILITIES { false, false, true, true, true, true, true, true, true, false }
 
 #define PANGEA_SCRIPT_COMMAND_DESCRIPTOR_LIST(X) \
+	X("pangea.object.acquireControl", "object-control-lease", "disabled-network", "callback", "generation-checked handle; full control capability; no existing lease or attachment") \
+	X("pangea.object.releaseControl", "object-control-release", "disabled-network", "callback", "generation-checked handle; matching positive control token") \
+	X("pangea.object.releaseOwnership", "object-owner-release", "disabled-network", "callback", "generation-checked handle; script-created object") \
 	X("pangea.player.carry", "player-carry", "disabled-network", "callback", "integer player index; advertised native action; live target and valid operation options") \
 	X("pangea.player.drop", "player-drop", "disabled-network", "callback", "integer player index; advertised native action; live target and valid operation options") \
 	X("pangea.player.handover", "player-handover", "disabled-network", "callback", "integer player index; advertised native action; live target and valid operation options") \
@@ -233,6 +237,7 @@
 	X("pangea.object.setScriptControlled", "object-setScriptControlled", "disabled-network", "callback", "generation-checked handle; boolean controller ownership") \
 	X("pangea.object.setHealth", "object-setHealth", "disabled-network", "callback", "generation-checked handle; finite nonnegative health") \
 	X("pangea.object.setDamage", "object-setDamage", "disabled-network", "callback", "generation-checked handle; finite nonnegative damage") \
+	X("pangea.object.setOpacity", "object-opacity", "disabled-network", "callback", "generation-checked handle; finite opacity in range 0..1; adapter opacity support") \
 	X("pangea.player.setHealth", "player-health", "disabled-network", "callback", "integer player index; finite health in range 0..1; adapter health mutation support") \
 	X("pangea.player.setLives", "player-lives", "disabled-network", "callback", "integer player index; non-negative integer lives count; adapter lives mutation support") \
 	X("pangea.player.setScore", "player-score", "disabled-network", "callback", "integer player index; non-negative integer score in range 0..UINT32_MAX; adapter score mutation support") \
@@ -253,7 +258,8 @@
 	X("pangea.object.setAnimation", "object-animation", "disabled-network", "callback", "generation-checked handle; finite speed and blend seconds; declared animation index or name") \
 	X("pangea.object.setCollisionEnabled", "object-collision", "disabled-network", "callback", "generation-checked handle; boolean enabled state; adapter collision toggle support") \
 	X("pangea.object.setActive", "object-activation", "disabled-network", "callback", "generation-checked handle; enabled-state transition") \
-	X("pangea.object.delete", "object-delete", "disabled-network", "callback", "generation-checked handle; delete capability")
+	X("pangea.object.delete", "object-delete", "disabled-network", "callback", "generation-checked handle; delete capability") \
+	X("pangea.combat.apply", "scripted-combat", "disabled-network", "callback", "generation-checked scripted enemy; full combat mutation capability; finite nonnegative damage")
 
 #define PANGEA_SCRIPT_EVENT_DESCRIPTOR_LIST(X) \
 	X("onTriggerEnter", "callback", "self:ObjectHandle;other:ObjectHandle|nil;sideBits:integer", "TriggerResult|nil") \

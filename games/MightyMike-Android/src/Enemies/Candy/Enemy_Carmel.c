@@ -65,7 +65,7 @@ Boolean AddEnemy_Carmel(ObjectEntryType *itemPtr)
 register	ObjNode		*newObj;
 short		anim;
 
-	if (gNumEnemies >= MAX_ENEMIES)				// check # enemies
+	if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemies >= MAX_ENEMIES)
 		return(false);
 
 	if (itemPtr->parm[0] == 0)					// see which type

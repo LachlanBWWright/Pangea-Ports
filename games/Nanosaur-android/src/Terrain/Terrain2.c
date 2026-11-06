@@ -234,7 +234,6 @@ long			realX,realZ;
 					long remappedType = NanosaurScript_RemapTerrainItemType(gStartLevelNum, (int)type);
 					if (NanosaurScript_OnTerrainItem(itemPtr, gStartLevelNum, (int)type, (int)remappedType, (float)realX, (float)realZ))
 					{
-						itemPtr->flags |= ITEM_FLAGS_INUSE;
 						continue;
 					}
 					type = remappedType;
@@ -290,6 +289,11 @@ Boolean NanosaurSpawnTerrainItem(int type, TerrainItemEntryType* itemPtr, long x
 		return false;
 	itemPtr->type = (uint16_t) type;
 	return gTerrainItemAddRoutines[type](itemPtr, x, z);
+}
+
+int NanosaurHasNativeConstructor(int type)
+{
+	return type>=0 && type<(int)(sizeof(gTerrainItemAddRoutines)/sizeof(gTerrainItemAddRoutines[0])) && gTerrainItemAddRoutines[type]!=NilAdd;
 }
 
 

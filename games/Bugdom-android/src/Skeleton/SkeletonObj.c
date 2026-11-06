@@ -80,6 +80,13 @@ Boolean IsSkeletonTypeLoaded(Byte skeletonType)
 	return skeletonType < MAX_SKELETON_TYPES && gLoadedSkeletonsList[skeletonType] != nil;
 }
 
+Boolean IsSkeletonAnimationValid(int skeletonType, int animation)
+{
+	return skeletonType >= 0 && skeletonType < MAX_SKELETON_TYPES
+		&& gLoadedSkeletonsList[skeletonType] && animation >= 0
+		&& animation < gLoadedSkeletonsList[skeletonType]->NumAnims;
+}
+
 Boolean LoadCustomSkeleton(Byte num, FSSpec* skeletonSpec, FSSpec* modelSpec)
 {
 	if (num < SKELETON_TYPE_SCRIPT_CUSTOM_BASE || num >= MAX_SKELETON_TYPES || !skeletonSpec || !modelSpec) return false;

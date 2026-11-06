@@ -55,7 +55,7 @@ static	long dxList[] = {0,BATTERY_SPEED,BATTERY_SPEED,BATTERY_SPEED,0
 static	long dyList[] = {-BATTERY_SPEED,-BATTERY_SPEED,0,BATTERY_SPEED,
 					BATTERY_SPEED,BATTERY_SPEED,0,-BATTERY_SPEED};
 
-	if (gNumEnemies >= MAX_ENEMIES)					// check # enemies
+	if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemies >= MAX_ENEMIES)
 		return(false);
 
 

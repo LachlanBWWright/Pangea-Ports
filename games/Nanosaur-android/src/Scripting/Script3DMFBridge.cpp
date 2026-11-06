@@ -17,17 +17,29 @@ extern "C" bool NanosaurScript_LoadCustom3DMF(FSSpec* spec, Byte group)
 {
 	if (!spec || group >= MAX_3DMF_GROUPS)
 		return false;
+	if (setjmp(gPangeaScriptFatalJump) != 0)
+	{
+		gPangeaScriptFatalBoundaryActive = false;
+		Free3DMFGroup(group);
+		return false;
+	}
+	gPangeaScriptFatalBoundaryActive = true;
 	try
 	{
 		LoadGrouped3DMF(spec, group);
-		return gNumObjectsInGroupList[group] > 0;
 	}
 	catch (...)
 	{
+		gPangeaScriptFatalBoundaryActive = false;
 		if (gNumObjectsInGroupList[group] > 0 || gObjectGroupFile[group] || gObjectGroupTextures[group])
 			Free3DMFGroup(group);
 		return false;
 	}
+	gPangeaScriptFatalBoundaryActive = false;
+	if (gNumObjectsInGroupList[group] > 0)
+		return true;
+	Free3DMFGroup(group);
+	return false;
 }
 
 extern "C" bool NanosaurScript_LoadCustomSkeleton(Byte type, FSSpec* skeletonSpec, FSSpec* modelSpec)

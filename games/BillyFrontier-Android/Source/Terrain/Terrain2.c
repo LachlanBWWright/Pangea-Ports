@@ -312,7 +312,6 @@ Boolean			flag;
 #ifdef PANGEA_ENABLE_SCRIPTING
 		if (BillyScript_OnTerrainItem(&itemPtr[i], gCurrentArea, (int)originalType, (int)type, x, z))
 		{
-			itemPtr[i].flags |= ITEM_FLAGS_INUSE;
 			continue;
 		}
 #endif
@@ -351,6 +350,11 @@ Boolean BillySpawnTerrainItem(int type, TerrainItemEntryType* itemPtr, float x, 
 		return false;
 	itemPtr->type = (uint16_t) type;
 	return gTerrainItemAddRoutines[type](itemPtr, x, z);
+}
+
+int BillyHasNativeConstructor(int type)
+{
+	return type>=0 && type<=MAX_ITEM_NUM && gTerrainItemAddRoutines[type]!=NilAdd;
 }
 
 

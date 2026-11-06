@@ -1,0 +1,8 @@
+add_executable(PangeaSchedulerSpawnOwnershipTests ../../tests/test_scheduler_spawn_ownership.c)
+target_link_libraries(PangeaSchedulerSpawnOwnershipTests PRIVATE PangeaScript)
+target_compile_options(PangeaSchedulerSpawnOwnershipTests PRIVATE $<$<C_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Werror;-UNDEBUG>)
+if(EMSCRIPTEN)
+	target_link_options(PangeaSchedulerSpawnOwnershipTests PRIVATE "-sALLOW_MEMORY_GROWTH=1" "-sSTACK_SIZE=262144")
+endif()
+add_test(NAME PangeaSchedulerSpawnOwnershipTests COMMAND PangeaSchedulerSpawnOwnershipTests)
+set_tests_properties(PangeaSchedulerSpawnOwnershipTests PROPERTIES TIMEOUT 15)

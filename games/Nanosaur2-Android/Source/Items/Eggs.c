@@ -571,6 +571,9 @@ ObjNode *nest;
 				/* GET THE EGG */
 
 	gPlayerInfo[playerNum].carriedObj = egg;							// give egg to player
+#ifdef PANGEA_ENABLE_SCRIPTING
+	PangeaScript_NotifyInteraction("carried",playerNum,(PangeaScriptObjectHandle){egg->ScriptObjectID,egg->ScriptObjectGeneration});
+#endif
 	egg->PlayerNum 					= playerNum;						// remember which player has it
 	egg->MoveCall 					= MoveEgg_Carried;					// change move call
 	egg->CanResetEgg 				= true;								// we can now reset it when needed
@@ -674,6 +677,9 @@ ObjNode *egg;
 		int idx = PangeaNet_IsEnabled() ? Egg_FindIndex(egg) : -1;
 #endif
 		egg->DelayUntilCanPickup = 1.0f;								// delay until can be picked back up
+#ifdef PANGEA_ENABLE_SCRIPTING
+		PangeaScript_NotifyInteraction("dropped",playerNum,(PangeaScriptObjectHandle){egg->ScriptObjectID,egg->ScriptObjectGeneration});
+#endif
 		egg->MoveCall = MoveEgg_NotCarried;
 		egg->Delta.x = gPlayerInfo[playerNum].objNode->Delta.x * .8f;	// match player's delta minus some friction
 		egg->Delta.y = gPlayerInfo[playerNum].objNode->Delta.y * .8f;
@@ -784,6 +790,9 @@ static void EggWasRetrieved(ObjNode *egg)
 {
 short	i;
 Boolean	gotAllEggs = true;
+#ifdef PANGEA_ENABLE_SCRIPTING
+	PangeaScript_NotifyInteraction("delivered",egg->PlayerNum,(PangeaScriptObjectHandle){egg->ScriptObjectID,egg->ScriptObjectGeneration});
+#endif
 
 	/* Find network index before clearing registry */
 	int netIdx = -1;

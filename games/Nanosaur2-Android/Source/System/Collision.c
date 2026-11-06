@@ -10,6 +10,9 @@
 /***************/
 
 #include "game.h"
+#ifdef PANGEA_ENABLE_SCRIPTING
+#include "ScriptCombatGeometry.h"
+#endif
 
 
 
@@ -1418,6 +1421,13 @@ uint32_t		inCType = *cTypes;							// get the input CType mask
 	*hitObj = OGL_DoLineSegmentCollision_ObjNodes(lineSeg, STATUS_BIT_HIDDEN, inCType, hitPt, hitNormal, &bestDist, allowBBoxTests);
 	if (*hitObj)
 		hit = true;
+#ifdef PANGEA_ENABLE_SCRIPTING
+	if (inCType&CTYPE_WEAPONTEST)
+	{
+		ObjNode* scripted=Nanosaur2Script_WeaponBoundsHit(lineSeg,hitPt,hitNormal,&bestDist);
+		if (scripted) { *hitObj=scripted; hit=true; }
+	}
+#endif
 
 
 			/* NEXT SEE IF HIT TERRAIN */
@@ -1473,6 +1483,7 @@ uint32_t		inCType = *cTypes;							// get the input CType mask
 	}
 
 
+	if (*cTypes&(CTYPE_TERRAIN|CTYPE_FENCE|CTYPE_WATER)) *hitObj=nil;
 	return(hit);
 }
 

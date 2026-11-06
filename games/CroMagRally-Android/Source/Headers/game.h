@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../../../../shared/enemy_limits.h"
 
 #include <SDL3/SDL.h>
 #include <stddef.h>

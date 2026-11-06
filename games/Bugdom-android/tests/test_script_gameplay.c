@@ -19,6 +19,13 @@ void BugdomScript_SetMoney(short amount) { gMoney = amount; gInfobarUpdateBits |
 void UpdateObjectTransforms(ObjNode* object) { (void) object; }
 float gFramesPerSecondFrac = 0.02f;
 long gTerrainTileWidth = 2, gTerrainTileDepth = 2;
+TerrainYCoordType** gMapYCoords;
+Boolean gDoCeiling;
+TerrainInfoMatrixType** gMapInfoMatrix;
+FenceDefType* gFenceList;
+long gNumFences;
+float PangeaScript_NativeFenceHeight(int type) { (void)type; return 0; }
+bool BugdomScript_ReadFenceQuad(int fence, int nub, PangeaScriptVector3 points[4]) { (void)fence; (void)nub; (void)points; return false; }
 u_short** gFloorMap;
 TQ3Vector3D gRecentTerrainNormal[2];
 static bool gJumpHeld, gJumpPressed;
@@ -107,8 +114,37 @@ float GetTerrainHeightAtCoord(float x, float z, long layer)
 	return 42;
 }
 
+static bool CountTerrainLayers(const PangeaScriptTriangle* triangle, void* context)
+{
+	int* count = context;
+	assert(triangle->surface == PANGEA_SCRIPT_SURFACE_TERRAIN);
+	for (int i = 0; i < 3; i++) assert(triangle->vertices[i].y == 0 || triangle->vertices[i].y == 100);
+	(*count)++;
+	return true;
+}
+
+static void TestTerrainLayers(void)
+{
+	TerrainYCoordType heights[3][3] = {0};
+	for (int row = 0; row < 3; row++)
+		for (int col = 0; col < 3; col++) heights[row][col].layerY[CEILING] = 100;
+	TerrainYCoordType* rows[] = {heights[0],heights[1],heights[2]};
+	TerrainInfoMatrixType info[2][2] = {0};
+	TerrainInfoMatrixType* splits[] = {info[0],info[1]};
+	gMapYCoords = rows; gMapInfoMatrix = splits;
+	PangeaScriptBounds bounds = {.min = {1,-1,1},.max = {TERRAIN_POLYGON_SIZE-1,101,TERRAIN_POLYGON_SIZE-1}};
+	int count = 0;
+	assert(kBugdomGameplayOps.visitGeometry(&bounds,PANGEA_SCRIPT_SURFACE_TERRAIN,CountTerrainLayers,&count));
+	assert(count == 2);
+	gDoCeiling = true; count = 0;
+	assert(kBugdomGameplayOps.visitGeometry(&bounds,PANGEA_SCRIPT_SURFACE_TERRAIN,CountTerrainLayers,&count));
+	assert(count == 4);
+	gMapYCoords = NULL; gMapInfoMatrix = NULL; gDoCeiling = false;
+}
+
 int main(void)
 {
+	TestTerrainLayers();
 	extern void TestBugdomBespoke(void);
 	TestBugdomBespoke();
 	assert(BugdomScript_NativeRulesEnabled());

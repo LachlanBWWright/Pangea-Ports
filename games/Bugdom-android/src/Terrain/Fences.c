@@ -82,6 +82,30 @@ float			gFenceHeight[NUM_FENCE_SHADERS] =
 	1200,			// hive
 };
 
+#include "../../../../shared/script/pangea_native_fence_height.inc"
+
+#ifdef PANGEA_ENABLE_SCRIPTING
+#include "../../../../shared/script/pangea_script.h"
+bool BugdomScript_ReadFenceQuad(int fenceIndex, int nub, PangeaScriptVector3 points[4])
+{
+	if (!points || !gFenceList || fenceIndex < 0 || fenceIndex >= gNumFences) return false;
+	FenceDefType* fence = &gFenceList[fenceIndex];
+	if (!fence->nubList || !*fence->nubList || nub < 0 || nub >= fence->numNubs - 1
+		|| fence->type >= NUM_FENCE_SHADERS || fence->type == FENCE_TYPE_MOSS) return false;
+	TQ3Vector3D savedNormal[2] = {gRecentTerrainNormal[FLOOR],gRecentTerrainNormal[CEILING]};
+	for (int i = 0; i < 2; i++) {
+		FencePointType point = (*fence->nubList)[nub+i];
+		float bottom = fence->type == FENCE_TYPE_WOOD ? -400 : GetTerrainHeightAtCoord(point.x,point.z,FLOOR) - FENCE_SINK_FACTOR;
+		float top = fence->type == FENCE_TYPE_HIVE ? GetTerrainHeightAtCoord(point.x,point.z,CEILING) + FENCE_SINK_FACTOR : bottom + gFenceHeight[fence->type];
+		points[i] = (PangeaScriptVector3){point.x,bottom,point.z};
+		points[3-i] = (PangeaScriptVector3){point.x,top,point.z};
+	}
+	gRecentTerrainNormal[FLOOR] = savedNormal[FLOOR];
+	gRecentTerrainNormal[CEILING] = savedNormal[CEILING];
+	return true;
+}
+#endif
+
 double			gFenceTextureW[NUM_FENCE_SHADERS] =		// smaller denom == smaller width
 {
 	1.0f/600.0f,			// thorn

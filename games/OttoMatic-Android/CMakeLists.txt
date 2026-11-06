@@ -19,6 +19,8 @@ project(${GAME_TARGET}
 	VERSION ${GAME_VERSION}
 	LANGUAGES C CXX)
 
+include("${CMAKE_CURRENT_SOURCE_DIR}/../../shared/enemy_limits.cmake")
+
 option(BUILD_SDL_FROM_SOURCE "Build SDL from source" OFF)
 option(SDL_STATIC "Static link SDL" OFF)
 option(PANGEA_SAFE_ITEM_LOADING "Skip invalid native item records instead of using strict alerts" OFF)
@@ -106,18 +108,9 @@ else()
 		set(SDL3_DIR "${CMAKE_SOURCE_DIR}/extern/SDL")
 	endif()
 	message("Building SDL3 from source: " ${SDL3_DIR})
-	add_subdirectory("${SDL3_DIR}" EXCLUDE_FROM_ALL)
-	# SDL3 generates SDL3Config.cmake and *Targets.cmake in its binary directory
-	# during the configure step.  Update SDL3_DIR to that binary directory so that
-	# subsequent find_package(SDL3 CONFIG) calls in subdirectories (e.g. Pomme)
-	# can locate the generated config files.
-	file(RELATIVE_PATH _sdl3_relpath "${CMAKE_SOURCE_DIR}" "${SDL3_DIR}")
-	set(SDL3_DIR "${CMAKE_BINARY_DIR}/${_sdl3_relpath}" CACHE PATH "" FORCE)
-	# Android toolchain sets CMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ONLY. set(CACHE FORCE)
-	# does NOT update the local variable, so we must explicitly use the binary path
-	# so that Pomme's find_package(SDL3) can locate SDL3Config.cmake.
-	list(APPEND CMAKE_FIND_ROOT_PATH "${CMAKE_BINARY_DIR}/${_sdl3_relpath}")
-	unset(_sdl3_relpath)
+	add_subdirectory("${SDL3_DIR}" "${CMAKE_BINARY_DIR}/SDL3" EXCLUDE_FROM_ALL)
+	# Pomme must reuse the existing SDL targets rather than import build-tree exports.
+	list(PREPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 endif()
 
 #------------------------------------------------------------------------------
@@ -335,14 +328,19 @@ endif()
 
 if(PANGEA_ENABLE_SCRIPTING)
 	target_link_libraries(${GAME_TARGET} PRIVATE PangeaScript)
+	include("${CMAKE_CURRENT_SOURCE_DIR}/../../shared/script/data_dependencies.cmake")
 endif()
+
+set(PANGEA_ITEM_HOOK_ADAPTER src/Scripting/ScriptBindings.c)
+set(PANGEA_ITEM_HOOK_DEFINITIONS PANGEA_ITEM_HOOK_GAME=1)
+include(../../shared/script/item_interception_tests.cmake)
 
 if(PANGEA_ENABLE_SCRIPTING AND BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	enable_testing()
 	add_executable(OttoScriptGameplayTests tests/test_script_gameplay.c)
 	target_include_directories(OttoScriptGameplayTests PRIVATE "$<TARGET_PROPERTY:${GAME_TARGET},INCLUDE_DIRECTORIES>")
 	target_compile_definitions(OttoScriptGameplayTests PRIVATE "$<TARGET_PROPERTY:${GAME_TARGET},COMPILE_DEFINITIONS>")
-	target_compile_options(OttoScriptGameplayTests PRIVATE -ffunction-sections -fdata-sections -Wno-multichar)
+	target_compile_options(OttoScriptGameplayTests PRIVATE -UNDEBUG -ffunction-sections -fdata-sections -Wno-multichar)
 	target_link_options(OttoScriptGameplayTests PRIVATE -Wl,--gc-sections)
 	target_link_libraries(OttoScriptGameplayTests PRIVATE Pomme m)
 	if(TARGET SDL3::SDL3)
@@ -351,6 +349,47 @@ if(PANGEA_ENABLE_SCRIPTING AND BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Lin
 		target_link_libraries(OttoScriptGameplayTests PRIVATE SDL3::SDL3-static)
 	endif()
 	add_test(NAME otto_script_gameplay COMMAND OttoScriptGameplayTests)
+	add_executable(OttoScriptSkeletonAnimationTests tests/test_script_skeleton_animation.c)
+	target_include_directories(OttoScriptSkeletonAnimationTests PRIVATE "$<TARGET_PROPERTY:${GAME_TARGET},INCLUDE_DIRECTORIES>")
+	target_compile_options(OttoScriptSkeletonAnimationTests PRIVATE -UNDEBUG -ffunction-sections -fdata-sections -Wno-multichar)
+	target_link_options(OttoScriptSkeletonAnimationTests PRIVATE -Wl,--gc-sections)
+	target_link_libraries(OttoScriptSkeletonAnimationTests PRIVATE Pomme m)
+	add_test(NAME otto_script_skeleton_animation COMMAND OttoScriptSkeletonAnimationTests)
+	add_executable(OttoItemModelGroupTests tests/test_item_model_groups.c src/Terrain/Terrain2.c src/Items/ItemModelGroups.c)
+	target_include_directories(OttoItemModelGroupTests PRIVATE "$<TARGET_PROPERTY:${GAME_TARGET},INCLUDE_DIRECTORIES>")
+	target_compile_definitions(OttoItemModelGroupTests PRIVATE PANGEA_SAFE_ITEM_LOADING=1 PANGEA_ENABLE_SCRIPTING=1)
+	target_compile_options(OttoItemModelGroupTests PRIVATE -UNDEBUG -ffunction-sections -fdata-sections -Wno-multichar)
+	target_link_options(OttoItemModelGroupTests PRIVATE -Wl,--gc-sections)
+	target_link_libraries(OttoItemModelGroupTests PRIVATE Pomme m)
+	add_test(NAME otto_item_model_groups COMMAND OttoItemModelGroupTests)
+	add_executable(OttoEnemyOwnershipTests tests/test_enemy_ownership.c)
+	target_include_directories(OttoEnemyOwnershipTests PRIVATE "$<TARGET_PROPERTY:${GAME_TARGET},INCLUDE_DIRECTORIES>")
+	target_compile_options(OttoEnemyOwnershipTests PRIVATE -UNDEBUG -ffunction-sections -fdata-sections -Wno-multichar)
+	target_link_options(OttoEnemyOwnershipTests PRIVATE -Wl,--gc-sections)
+	target_link_libraries(OttoEnemyOwnershipTests PRIVATE Pomme)
+	if(TARGET SDL3::SDL3)
+		target_link_libraries(OttoEnemyOwnershipTests PRIVATE SDL3::SDL3)
+	else()
+		target_link_libraries(OttoEnemyOwnershipTests PRIVATE SDL3::SDL3-static)
+	endif()
+	add_test(NAME otto_enemy_ownership COMMAND OttoEnemyOwnershipTests)
+	foreach(enemy_limits IN ITEMS 0 1)
+		set(admission_target OttoEnemyAdmissionTests${enemy_limits})
+		add_executable(${admission_target} tests/test_enemy_admission.c)
+		target_include_directories(${admission_target} PRIVATE "$<TARGET_PROPERTY:${GAME_TARGET},INCLUDE_DIRECTORIES>")
+		target_compile_definitions(${admission_target} PRIVATE OTTO_TEST_LIMITS_ENABLED=${enemy_limits})
+		target_compile_options(${admission_target} PRIVATE
+			-O2 -UNDEBUG -ffunction-sections -fdata-sections -Wno-multichar
+			-UPANGEA_ENABLE_ENEMY_LIMITS -DPANGEA_ENABLE_ENEMY_LIMITS=${enemy_limits})
+		target_link_options(${admission_target} PRIVATE -Wl,--gc-sections)
+		target_link_libraries(${admission_target} PRIVATE Pomme)
+		if(TARGET SDL3::SDL3)
+			target_link_libraries(${admission_target} PRIVATE SDL3::SDL3)
+		else()
+			target_link_libraries(${admission_target} PRIVATE SDL3::SDL3-static)
+		endif()
+		add_test(NAME otto_enemy_admission_${enemy_limits} COMMAND ${admission_target})
+	endforeach()
 endif()
 
 # Add required frameworks for KillMacMouseAcceleration

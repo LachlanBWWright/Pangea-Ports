@@ -24,8 +24,10 @@ extern bool PangeaScript_LoadCustomSkeleton(Byte type, FSSpec* skeletonSpec, FSS
 static int GetScriptSkeletonFrame(const SkeletonObjDataType* skeleton);
 
 static void LogScriptStatus(const char* action, PangeaScriptStatus status);
+static bool ScriptSkeletonLoaded(int type) { return type>=0 && type<MAX_SKELETON_TYPES && IsSkeletonTypeLoaded((short)type); }
 
 static PangeaScriptFrameContext gScriptFrameContext;
+#include "ScriptCombat.inc"
 static float gScriptSimulationTime;
 static uint32_t gScriptPreviousControlBits[MAX_PLAYERS];
 static uint32_t gScriptReleasedControlBits[MAX_PLAYERS];
@@ -43,6 +45,35 @@ EMSCRIPTEN_KEEPALIVE int CroMagScript_ProbeRaceProgressJS(void)
 	CroMagScript_OnLapComplete(0, 1);
 	PlayerCompletedRace(0);
 	return 0;
+}
+
+EMSCRIPTEN_KEEPALIVE int CroMagScript_ProbeCheckpointCrossingJS(int checkpoint)
+{
+	if (checkpoint == -1) return gNumCheckpoints;
+	if (checkpoint < 0 || checkpoint >= gNumCheckpoints || !gPlayerInfo[0].objNode ||
+		!IsRaceMode() || gPlayerInfo[0].raceComplete) return -1;
+	const CheckpointDefType* line = &gCheckpointList[checkpoint];
+	const float dx = line->x[1] - line->x[0];
+	const float dz = line->z[1] - line->z[0];
+	const float length = sqrtf(dx * dx + dz * dz);
+	if (!isfinite(length) || length < 1.0f) return -2;
+	ObjNode* player = gPlayerInfo[0].objNode;
+	const OGLPoint3D savedCoord = gCoord;
+	const OGLVector3D savedDelta = gDelta;
+	const float x = (line->x[0] + line->x[1]) * .5f;
+	const float z = (line->z[0] + line->z[1]) * .5f;
+	player->OldCoord = player->Coord;
+	player->OldCoord.x = x - dz / length * 4.0f;
+	player->OldCoord.z = z + dx / length * 4.0f;
+	player->Coord.x = x + dz / length * 4.0f;
+	player->Coord.z = z - dx / length * 4.0f;
+	gCoord = player->Coord;
+	gDelta = (OGLVector3D){player->Coord.x - player->OldCoord.x, 0,
+		player->Coord.z - player->OldCoord.z};
+	UpdatePlayerCheckpoints(0);
+	gCoord = savedCoord;
+	gDelta = savedDelta;
+	return gPlayerInfo[0].checkpointNum;
 }
 #endif
 
@@ -95,36 +126,7 @@ static void MoveScriptedSplineObject(ObjNode* object)
 		isAttached ? PANGEA_SCRIPT_OBJECT_ACTIVATE : PANGEA_SCRIPT_OBJECT_DEACTIVATE);
 }
 
-static TerrainItemEntryType* AcquireScriptTerrainItem(void)
-{
-	for (int i = 0; i < 256; i++)
-	{
-		bool referenced = false;
-		if (gScriptTerrainItemOccupied[i] && !gScriptTerrainItemReclaimable[i]) continue;
-		for (ObjNode* node = gFirstNodePtr; gScriptTerrainItemOccupied[i] && node; node = node->NextNode) referenced |= node->TerrainItemPtr == &gScriptTerrainItems[i];
-		if (referenced) continue;
-		gScriptTerrainItemOccupied[i] = true; gScriptTerrainItemReclaimable[i] = false; memset(&gScriptTerrainItems[i], 0, sizeof(gScriptTerrainItems[i])); return &gScriptTerrainItems[i];
-	}
-	return NULL;
-}
-
-static PangeaScriptStatus SpawnNativeItem(const char* id, float x, float y, float z, const int params[4], PangeaScriptObjectHandle* outHandle)
-{
-	(void) y;
-	TerrainItemEntryType* item = AcquireScriptTerrainItem();
-	if (!item) return PANGEA_SCRIPT_RUNTIME_ERROR;
-	item->x = (uint32_t) x; item->y = (uint32_t) z;
-	for (int i = 0; i < 4; i++) item->parm[i] = (Byte) params[i];
-	if (!CroMagSpawnTerrainItem(PangeaScript_ResolveNativeItemType(id), item, (long) x, (long) z)) { gScriptTerrainItemOccupied[item - gScriptTerrainItems] = false; return PANGEA_SCRIPT_INCOMPATIBLE_ITEM; }
-	for (ObjNode* node = gFirstNodePtr; node; node = node->NextNode) if (node->TerrainItemPtr == item)
-	{
-		CroMagScript_RegisterObject(node, "cromag.terrain-item", "terrain-item");
-		gScriptTerrainItemReclaimable[item - gScriptTerrainItems] = true;
-		if (outHandle) *outHandle = (PangeaScriptObjectHandle){node->ScriptObjectID, node->ScriptObjectGeneration};
-		break;
-	}
-	return PANGEA_SCRIPT_OK;
-}
+#include "ScriptNativeSpawn.inc"
 
 typedef struct ScriptModelCacheEntry { char path[260]; } ScriptModelCacheEntry;
 static ScriptModelCacheEntry gScriptModelCache[MODEL_GROUP_SCRIPT_CUSTOM_COUNT];
@@ -167,11 +169,13 @@ static bool MakeDataAssetPath(const char* source, char* destination, size_t capa
 	return true;
 }
 
-static Boolean IsSafeCustomAsset(const FSSpec* spec)
+static Boolean IsSafeCustomAsset(const FSSpec* spec, bool resourceFork)
 {
 	short refNum;
 	long size;
-	if (!spec || FSpOpenDF(spec, fsRdPerm, &refNum) != noErr) return false;
+	if (!spec) return false;
+	OSErr status = resourceFork ? FSpOpenRF(spec, fsRdPerm, &refNum) : FSpOpenDF(spec, fsRdPerm, &refNum);
+	if (status != noErr) return false;
 	Boolean valid = GetEOF(refNum, &size) == noErr && size > 0 && size <= 16 * 1024 * 1024;
 	FSClose(refNum);
 	return valid;
@@ -191,7 +195,7 @@ static int GetCustomModelGroup(const char* modelPath)
 	}
 	if (!MakeDataAssetPath(modelPath, dataPath, sizeof(dataPath)) ||
 		FSMakeFSSpec(gDataSpec.vRefNum, gDataSpec.parID, dataPath, &spec) != noErr) return -1;
-	if (!IsSafeCustomAsset(&spec)) return -1;
+	if (!IsSafeCustomAsset(&spec, false)) return -1;
 	for (int i = 0; i < MODEL_GROUP_SCRIPT_CUSTOM_COUNT; i++)
 	{
 		int group = MODEL_GROUP_SCRIPT_CUSTOM_BASE + i;
@@ -223,7 +227,7 @@ static int GetCustomSkeletonType(const PangeaScriptCustomObjectDefinition* defin
 	}
 	if (!MakeDataAssetPath(definition->modelPath, modelPath, sizeof(modelPath)) || !MakeDataAssetPath(definition->skeletonPath, skeletonPath, sizeof(skeletonPath))) return -1;
 	if (FSMakeFSSpec(gDataSpec.vRefNum, gDataSpec.parID, modelPath, &modelSpec) != noErr || FSMakeFSSpec(gDataSpec.vRefNum, gDataSpec.parID, skeletonPath, &skeletonSpec) != noErr) return -1;
-	if (!IsSafeCustomAsset(&modelSpec) || !IsSafeCustomAsset(&skeletonSpec)) return -1;
+	if (!IsSafeCustomAsset(&modelSpec, false) || !IsSafeCustomAsset(&skeletonSpec, true)) return -1;
 	for (int i = 0; i < SKELETON_TYPE_SCRIPT_CUSTOM_COUNT; i++)
 	{
 		int type = SKELETON_TYPE_SCRIPT_CUSTOM_BASE + i;
@@ -454,7 +458,9 @@ static bool CroMagScript_SetObjectAnimation(void* nativeObject, int animation, f
 		obj->CType == INVALID_NODE_FLAG || animation < 0 ||
 		animation >= obj->Skeleton->skeletonDefinition->NumAnims ||
 		!isfinite(speed) || speed < 0 || !isfinite(blendSeconds) || blendSeconds < 0) return false;
-	if (blendSeconds > 0.0f) MorphToSkeletonAnim(obj->Skeleton, animation, 1.0f / blendSeconds);
+	float morphSpeed = blendSeconds > 0.0f ? 1.0f / blendSeconds : 0;
+	if (!isfinite(morphSpeed)) return false;
+	if (blendSeconds > 0.0f) MorphToSkeletonAnim(obj->Skeleton, animation, morphSpeed);
 	else SetSkeletonAnim(obj->Skeleton, animation);
 	obj->Skeleton->AnimSpeed = speed;
 	obj->ScriptAnimationCompletionSent = false;
@@ -524,6 +530,9 @@ static bool GetScriptObjectBounds(void* nativeObject, PangeaScriptBounds* output
 	return true;
 }
 
+#define PANGEA_OBJECT_ALPHA ColorFilter.a
+#include "pangea_object_opacity.inc"
+
 static const PangeaScriptObjectOps kCroMagPlayerObjectOps =
 {
 	.getPosition = CroMagScript_GetObjectPosition,
@@ -538,6 +547,9 @@ static const PangeaScriptObjectOps kCroMagPlayerObjectOps =
 	.getJointPosition = GetScriptJointPosition,
 	.getBounds = GetScriptObjectBounds,
 	.setHealth = CroMagScript_SetObjectHealth,
+	.setOpacity = ScriptServiceSetOpacity,
+	.getOpacity = ScriptServiceGetOpacity,
+	.getAnimationCount = ScriptServiceGetAnimationCount,
 	.setPosition = CroMagScript_SetObjectPosition,
 	.setVelocity = CroMagScript_SetObjectVelocity,
 	.setRotation = CroMagScript_SetObjectRotation,
@@ -965,7 +977,8 @@ static ObjNode* MakeScriptedVisual(const PangeaScriptCustomObjectDefinition* def
 	{
 		int animation = ResolveInitialAnimation(definition);
 		int skeletonType = definition->visualKind == PANGEA_SCRIPT_VISUAL_CUSTOM_SKELETON ? GetCustomSkeletonType(definition) : definition->skeletonType;
-		if (skeletonType < 0 || skeletonType >= MAX_SKELETON_TYPES || animation < 0 || !IsSkeletonTypeLoaded(skeletonType)) return nil;
+		if (skeletonType < 0 || skeletonType >= MAX_SKELETON_TYPES || animation < 0 ||
+			animation >= GetLoadedSkeletonAnimationCount(skeletonType)) return nil;
 		objectDefinition = (NewObjectDefinitionType){.type=skeletonType, .animNum=animation, .coord={x,y,z}, .flags=0, .slot=definition->slot, .moveCall=nil, .rot=0, .scale=definition->scale};
 		ObjNode* object = MakeNewSkeletonObject(&objectDefinition);
 		if (object && object->Skeleton) object->Skeleton->AnimSpeed = definition->animationSpeed;
@@ -1144,7 +1157,12 @@ static bool GetScriptPlayer(int playerNum, PangeaScriptPlayerSnapshot* outPlayer
 {
 	if (!outPlayer || playerNum < 0 || playerNum >= gNumTotalPlayers || !gPlayerInfo[playerNum].objNode) return false;
 	*outPlayer = (PangeaScriptPlayerSnapshot){
+		.ai = gPlayerInfo[playerNum].isComputer,
+		.local = gPlayerInfo[playerNum].onThisMachine && !gPlayerInfo[playerNum].isComputer,
+		.viewport = gPlayerInfo[playerNum].splitPaneNum,
+		.hasIdentity = true,
 		.position = {gPlayerInfo[playerNum].coord.x, gPlayerInfo[playerNum].coord.y, gPlayerInfo[playerNum].coord.z},
+		.object = {gPlayerInfo[playerNum].objNode->ScriptObjectID, gPlayerInfo[playerNum].objNode->ScriptObjectGeneration},
 		.velocity = {gPlayerInfo[playerNum].objNode->Delta.x, gPlayerInfo[playerNum].objNode->Delta.y, gPlayerInfo[playerNum].objNode->Delta.z},
 		.hasVelocity = true,
 		.grounded = (gPlayerInfo[playerNum].objNode->StatusBits & STATUS_BIT_ONGROUND) != 0,
@@ -1503,11 +1521,20 @@ static PangeaScriptStatus CompleteScriptRace(int playerNum, bool success)
 
 #include "ScriptPlayerOperations.inc"
 
+extern Byte** gMapSplitMode;
+#define PANGEA_SCRIPT_TERRAIN_READY (gMapYCoords && gMapSplitMode)
+#define PANGEA_SCRIPT_TERRAIN_HEIGHT(row,col) gMapYCoords[row][col]
+#define PANGEA_SCRIPT_TERRAIN_BACKWARD(row,col) (gMapSplitMode[row][col] == SPLIT_BACKWARD)
+#define PANGEA_SCRIPT_FENCE_NUB(fence,nub) ((PangeaScriptVector3){fence->nubList[nub].x,fence->nubList[nub].y,fence->nubList[nub].z})
+#include "pangea_native_world_geometry.inc"
+
 static const PangeaScriptGameplayOps kScriptGameplayOps =
 {
 	.getInput = GetScriptInput,
 	.sampleTerrain = SampleScriptTerrain,
 	.overlapBox = OverlapScriptBox,
+	.visitGeometry = ScriptVisitWorldGeometry,
+	.geometrySurfaces = (1u << PANGEA_SCRIPT_SURFACE_TERRAIN) | (1u << PANGEA_SCRIPT_SURFACE_FENCE),
 	.collisionCategories = kScriptCollisionCategories,
 	.collisionCategoryCount = sizeof(kScriptCollisionCategories) / sizeof(kScriptCollisionCategories[0]),
 	.getState = GetScriptState,
@@ -1531,6 +1558,8 @@ void CroMagScript_Init(void)
 		.gameId = "CroMagRally-Android",
 		.gameName = "Cro-Mag Rally",
 		.spawnNative = SpawnNativeItem,
+		.hasNativeConstructor = CroMagHasNativeConstructor,
+		.isSkeletonLoaded = ScriptSkeletonLoaded,
 		.spawnScripted = SpawnScriptedObject,
 		.getPlayerCount = GetScriptPlayerCount,
 		.getPlayer = GetScriptPlayer,
@@ -1701,7 +1730,9 @@ Boolean CroMagScript_OnTerrainItem(TerrainItemEntryType* itemPtr, int trackNum, 
 
 	PangeaScriptStatus status = PangeaScript_CallTerrainItemHook(&context);
 	LogScriptStatus("onTerrainItem", status);
-	return context.handled && context.markInUse;
+	if (context.handled && context.markInUse)
+		itemPtr->flags |= ITEM_FLAGS_INUSE;
+	return context.handled;
 }
 
 Boolean CroMagScript_OnSplineItem(SplineItemType* itemPtr, int trackNum, int splineNum)
@@ -1731,7 +1762,9 @@ Boolean CroMagScript_OnSplineItem(SplineItemType* itemPtr, int trackNum, int spl
 
 	PangeaScriptStatus status = PangeaScript_CallSplineItemHook(&context);
 	LogScriptStatus("onSplineItem", status);
-	return context.handled && context.markInUse;
+	if (context.handled && context.markInUse)
+		itemPtr->flags |= ITEM_FLAGS_INUSE;
+	return context.handled;
 }
 
 Boolean CroMagScript_TryReplaceTerrainItem(TerrainItemEntryType* itemPtr, int itemIndex, int nativeType, float x, float z)

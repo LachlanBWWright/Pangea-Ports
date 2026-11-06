@@ -7,6 +7,7 @@ static ObjNode* registered;
 static int frameCalls;
 static int freed;
 static bool deleteDuringAnimation;
+static int animationCalls;
 
 void DoFatalAlert(const char* format, ...) { (void)format; abort(); }
 void SafeDisposePtr(void* pointer) { if (registered == pointer) registered = NULL; freed++; free(pointer); }
@@ -33,6 +34,7 @@ bool PangeaScript_GetObjectNativeObject(PangeaScriptObjectHandle handle, void** 
 void CroMagScript_RunObjectFrame(ObjNode* node) { assert(node == registered); frameCalls++; }
 void UpdateSkeletonAnimation(ObjNode* node)
 {
+	animationCalls++;
 	if (deleteDuringAnimation) DeleteObject(node);
 }
 
@@ -65,12 +67,31 @@ static void RunDeletingFrame(bool animation, bool unregistered)
 	assert(frameCalls == 0);
 }
 
+static void RunPendingDeletion(bool inactive)
+{
+	registered = calloc(1, sizeof(*registered));
+	assert(registered);
+	registered->ScriptObjectID = registered->ScriptObjectGeneration = 1;
+	registered->ScriptDeleteRequested = true;
+	if (inactive) registered->StatusBits = STATUS_BIT_NOMOVE | STATUS_BIT_NOCOLLISION;
+	SkeletonObjDataType skeleton = {0};
+	registered->Skeleton = &skeleton;
+	registered->MoveCall = DeleteWhileMoving;
+	gFirstNodePtr = registered;
+	animationCalls = 0;
+	MoveObjects();
+	assert(!registered && !gFirstNodePtr && gNumObjsInDeleteQueue == 0);
+	assert(frameCalls == 0 && animationCalls == 0);
+}
+
 int main(void)
 {
 	RunDeletingFrame(false, false);
 	RunDeletingFrame(true, false);
 	RunDeletingFrame(false, true);
 	RunDeletingFrame(true, true);
-	assert(freed == OBJ_DEL_Q_SIZE * 4);
+	RunPendingDeletion(false);
+	RunPendingDeletion(true);
+	assert(freed == OBJ_DEL_Q_SIZE * 4 + 2);
 	return 0;
 }

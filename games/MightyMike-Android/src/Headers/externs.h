@@ -21,7 +21,7 @@ extern	short					gNumCollisions;
 
 #pragma mark - Enemy (generic)
 
-extern	short					gNumEnemies;
+extern	int						gNumEnemies;
 extern	short					gEnemyFreezeTimer;
 
 #pragma mark - Enemy (specific)

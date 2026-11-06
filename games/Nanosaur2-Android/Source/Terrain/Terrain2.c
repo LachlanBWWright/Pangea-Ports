@@ -360,7 +360,6 @@ Boolean			flag;
 #ifdef PANGEA_ENABLE_SCRIPTING
 		if (Nanosaur2Script_OnTerrainItem(&itemPtr[i], gLevelNum, (int)originalType, (int)type, x, z))
 		{
-			itemPtr[i].flags |= ITEM_FLAGS_INUSE;
 			continue;
 		}
 #endif
@@ -396,6 +395,11 @@ Boolean Nanosaur2SpawnTerrainItem(int type, TerrainItemEntryType* itemPtr, float
 		return false;
 	itemPtr->type = (uint16_t) type;
 	return gTerrainItemAddRoutines[type](itemPtr, x, z);
+}
+
+int Nanosaur2HasNativeConstructor(int type)
+{
+	return type>=0 && type<=MAX_ITEM_NUM && gTerrainItemAddRoutines[type]!=NilAdd;
 }
 
 

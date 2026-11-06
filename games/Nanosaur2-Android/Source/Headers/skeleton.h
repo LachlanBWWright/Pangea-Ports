@@ -78,6 +78,7 @@ extern	short	gNumDecomposedTriMeshesInSkeleton[MAX_SKELETON_TYPES];
 void LoadASkeleton(Byte num);
 Boolean IsSkeletonTypeLoaded(short skeletonType);
 Boolean LoadCustomSkeleton(Byte num, FSSpec* skeletonSpec, FSSpec* modelSpec);
+int GetSkeletonAnimationCount(short skeletonType);
 extern	void FreeSkeletonFile(Byte skeletonType);
 extern	void FreeAllSkeletonFiles(short skipMe);
 void FreeSkeletonBaseData(SkeletonObjDataType *skeletonData, short skeletonType);

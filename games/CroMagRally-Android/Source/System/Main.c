@@ -10,6 +10,7 @@
 /****************************/
 
 #include "game.h"
+#include "directbootmode.h"
 #include "profiling.h"
 #include "miscscreens.h"
 #include "network.h"
@@ -33,6 +34,9 @@
 /****************************/
 
 static void InitArea(void);
+#ifdef __EMSCRIPTEN__
+static Boolean GetURLParamString(const char* key, char* buf, int bufSize);
+#endif
 static void CleanupLevel(void);
 static void PlayArea(void);
 static Boolean PlayGame(void);
@@ -1734,7 +1738,12 @@ void GameMain(void)
 		gTrackNum = gCommandLine.bootToTrack - 1;
 		if (!gNetGameInProgress)
 		{
+#ifdef __EMSCRIPTEN__
+			char mode[32];
+			gGameMode = CroMagDirectBootMode(GetURLParamString("mode", mode, sizeof(mode)) ? mode : NULL);
+#else
 			gGameMode = GAME_MODE_PRACTICE;
+#endif
 		}
 #if __EMSCRIPTEN__
 		else
@@ -1921,13 +1930,7 @@ void GameMain_InitEmscripten(void)
 	}
 	else if (!gNetGameInProgress && hasMode)
 	{
-		if (strcmp(modeBuf, "practice") == 0) gGameMode = GAME_MODE_PRACTICE;
-		else if (strcmp(modeBuf, "race") == 0) gGameMode = GAME_MODE_MULTIPLAYERRACE;
-		else if (strcmp(modeBuf, "tag1") == 0) gGameMode = GAME_MODE_TAG1;
-		else if (strcmp(modeBuf, "tag2") == 0) gGameMode = GAME_MODE_TAG2;
-		else if (strcmp(modeBuf, "survival") == 0) gGameMode = GAME_MODE_SURVIVAL;
-		else if (strcmp(modeBuf, "capture") == 0) gGameMode = GAME_MODE_CAPTUREFLAG;
-		else gGameMode = GAME_MODE_PRACTICE;
+		gGameMode = CroMagDirectBootMode(modeBuf);
 	}
 #if __EMSCRIPTEN__
 	else

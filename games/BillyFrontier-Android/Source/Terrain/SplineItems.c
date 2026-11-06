@@ -145,7 +145,6 @@ SplinePointType	*points;
 			}
 			if (BillyScript_OnSplineItem(itemPtr, gCurrentArea, (int)s))
 			{
-				itemPtr->flags |= ITEM_FLAGS_INUSE;
 				continue;
 			}
 #endif

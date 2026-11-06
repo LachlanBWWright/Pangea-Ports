@@ -5,6 +5,34 @@ static const char* const operationNames[PANGEA_SCRIPT_OP_COUNT] = {
 
 static bool playerOperationRunning;
 
+static bool same_relation(PangeaScriptObjectHandle a, PangeaScriptObjectHandle b)
+{
+	return a.id==b.id && a.generation==b.generation;
+}
+
+static void observe_player_relations(void)
+{
+	const PangeaScriptGameplayOps* ops=gGameInfo.gameplay;
+	if (!ops || !ops->getRelations || !gGameInfo.getPlayerCount) return;
+	int count=gGameInfo.getPlayerCount();
+	for (int i=0; i<count && i<64; i++)
+	{
+		PangeaScriptPlayerRelations next={0}, previous=gObservedRelations[i];
+		if (!ops->getRelations(i,&next)) continue;
+		if (!same_relation(previous.carried,next.carried))
+		{
+			if (previous.carried.id) PangeaScript_NotifyInteraction("dropped",i,previous.carried);
+			if (next.carried.id) PangeaScript_NotifyInteraction("carried",i,next.carried);
+		}
+		if (!same_relation(previous.mounted,next.mounted))
+		{
+			if (previous.mounted.id) PangeaScript_NotifyInteraction("dismounted",i,previous.mounted);
+			if (next.mounted.id) PangeaScript_NotifyInteraction("mounted",i,next.mounted);
+		}
+		gObservedRelations[i]=next;
+	}
+}
+
 const char* PangeaScript_GetOperationName(PangeaScriptPlayerOperation operation)
 {
 	return operation >= 0 && operation < PANGEA_SCRIPT_OP_COUNT ? operationNames[operation] : NULL;
@@ -53,9 +81,11 @@ PangeaScriptStatus PangeaScript_RunPlayerOperation(const PangeaScriptOperationRe
 	if (status == PANGEA_SCRIPT_OK && !PangeaScript_OperationSupported(request->operation)) status = PANGEA_SCRIPT_INCOMPATIBLE_ITEM;
 	if (status == PANGEA_SCRIPT_OK)
 	{
+		observe_player_relations();
 		playerOperationRunning = true;
 		status = gGameInfo.gameplay->runOperation(request, output);
 		playerOperationRunning = false;
+		observe_player_relations();
 	}
 	if (status < PANGEA_SCRIPT_OK || status > PANGEA_SCRIPT_CONFIG_ERROR ||
 		(status == PANGEA_SCRIPT_OK && output->object.id && !PangeaScript_ObjectExists(output->object))) status = PANGEA_SCRIPT_RUNTIME_ERROR;
@@ -63,8 +93,8 @@ PangeaScriptStatus PangeaScript_RunPlayerOperation(const PangeaScriptOperationRe
 	char command[96];
 	const char* name = request ? PangeaScript_GetOperationName(request->operation) : NULL;
 	snprintf(command, sizeof(command), "pangea.player.%s", name ? name : "operation");
-	record_command(command, request && request->hasTarget ? request->target : (PangeaScriptObjectHandle){0}, status);
 	set_error(status, status == PANGEA_SCRIPT_OK ? "" : "Player action is unavailable, has invalid arguments, or cannot run in the current native state");
+	PangeaScript_RecordCommandWithMessage(command, request && request->hasTarget ? request->target : (PangeaScriptObjectHandle){0}, status, gLastError);
 	return status;
 }
 

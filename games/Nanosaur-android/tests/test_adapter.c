@@ -76,6 +76,46 @@ static void TestNativeBounds(void)
 	gPlayerObj = NULL;
 }
 
+static void TestAnimationBounds(void)
+{
+	SkeletonDefType definition = {.NumAnims = 3};
+	SkeletonObjDataType skeleton = {.skeletonDefinition = &definition, .AnimNum = 1, .AnimSpeed = 1};
+	ObjNode object = {.Skeleton = &skeleton, .ScriptAnimationCompletionSent = true};
+	assert(NanosaurScript_SetObjectAnimation(&object, 2, 1.5f, 0));
+	assert(skeleton.AnimNum == 2 && skeleton.AnimSpeed == 1.5f && !object.ScriptAnimationCompletionSent);
+	object.ScriptAnimationCompletionSent = true;
+	assert(!NanosaurScript_SetObjectAnimation(&object, 3, 2, 0));
+	assert(!NanosaurScript_SetObjectAnimation(&object, -1, 2, 0));
+	assert(!NanosaurScript_SetObjectAnimation(&object, 0, NAN, 0));
+	assert(!NanosaurScript_SetObjectAnimation(&object, 0, -1, 0));
+	assert(!NanosaurScript_SetObjectAnimation(&object, 0, 1, INFINITY));
+	assert(!NanosaurScript_SetObjectAnimation(&object, 0, 1, -1));
+	assert(!NanosaurScript_SetObjectAnimation(&object, 0, 1, 0x1p-149f));
+	assert(skeleton.AnimNum == 2 && skeleton.AnimSpeed == 1.5f && object.ScriptAnimationCompletionSent);
+	skeleton.skeletonDefinition = NULL;
+	assert(!NanosaurScript_SetObjectAnimation(&object, 0, 1, 0));
+}
+
+static void TestStaleObjectGeneration(void)
+{
+	ObjNode object = {0};
+	PangeaScriptObjectOps ops = {.getPosition = NanosaurScript_GetObjectPosition};
+	PangeaScriptObjectRegistration registration = {.nativeObject = &object, .ops = &ops,
+		.objectType = "customObject", .capabilityLevel = PANGEA_SCRIPT_CAPABILITY_FULL};
+	PangeaScriptObjectHandle oldHandle, newHandle;
+	assert(PangeaScript_RegisterObject(&registration, &oldHandle) == PANGEA_SCRIPT_OK);
+	PangeaScript_UnregisterObject(oldHandle);
+	assert(PangeaScript_RegisterObject(&registration, &newHandle) == PANGEA_SCRIPT_OK);
+	assert(!ObjectRemainsLive(&object, oldHandle));
+	assert(ObjectRemainsLive(&object, newHandle));
+	object.ScriptObjectID = oldHandle.id;
+	object.ScriptObjectGeneration = oldHandle.generation;
+	NanosaurScript_ApplyObjectScripting(&object);
+	assert(object.ScriptObjectID == 0 && object.ScriptObjectGeneration == 0);
+	assert(PangeaScript_ObjectExists(newHandle));
+	PangeaScript_UnregisterObject(newHandle);
+}
+
 static void TestGameplayState(void)
 {
 	ObjNode player = {0};
@@ -223,6 +263,8 @@ static void TestNativeTransitionAndOptions(void)
 
 int main(void)
 {
+	TestAnimationBounds();
+	TestStaleObjectGeneration();
 	TestNativeTransitionAndOptions();
 	TestOwnedEggDelivery();
 	TestGameplayState();

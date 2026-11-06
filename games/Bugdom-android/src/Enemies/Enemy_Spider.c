@@ -107,10 +107,10 @@ static const Byte type[] =
 	0						// anthill
 };
 
-	if (gNumEnemies >= MAX_ENEMIES)					// keep from getting absurd
+	if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemies >= MAX_ENEMIES)					// keep from getting absurd
 		return(false);
 
-	if (gNumEnemyOfKind[ENEMY_KIND_SPIDER] >= MAX_SPIDER)
+	if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemyOfKind[ENEMY_KIND_SPIDER] >= MAX_SPIDER)
 		return(false);
 
 				/*********************/
@@ -815,6 +815,9 @@ Boolean KnockSpiderOnButt(ObjNode *enemy, float dx, float dy, float dz, float da
 
 Boolean KillSpider(ObjNode *theNode)
 {
+#ifdef PANGEA_ENABLE_SCRIPTING
+	PangeaScript_MarkObjectDead((PangeaScriptObjectHandle){theNode->ScriptObjectID, theNode->ScriptObjectGeneration});
+#endif
 	
 		/* IF ON SPLINE, DETACH */
 		

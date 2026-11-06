@@ -89,6 +89,14 @@ tryAgain:
 	return dataPath;
 }
 
+static int ParseExtremeMode(const char* value)
+{
+	if (!value) return -1;
+	if (SDL_strcmp(value, "1") == 0) return 1;
+	if (SDL_strcmp(value, "0") == 0) return 0;
+	return -1;
+}
+
 static void ParseCommandLineArgs(int argc, char** argv)
 {
 	for (int i = 1; i < argc; i++)
@@ -111,12 +119,28 @@ static void ParseCommandLineArgs(int argc, char** argv)
 			SDL_strlcpy(gCustomTerrainFile, argv[i], sizeof(gCustomTerrainFile));
 			gSkipToLevel = true;
 		}
+		else if (SDL_strcmp(argv[i], "--extreme") == 0 && i + 1 < argc)
+		{
+			gStartupExtremeOverride = ParseExtremeMode(argv[++i]);
+		}
 	}
 }
 
 #ifdef __EMSCRIPTEN__
 static void ParseEmscriptenURLParams(void)
 {
+	char* extremeStr = (char*) EM_ASM_PTR({
+		var value = new URLSearchParams(window.location.search).get('extreme');
+		if (value === null) return 0;
+		var buffer = _malloc(lengthBytesUTF8(value) + 1);
+		stringToUTF8(value, buffer, lengthBytesUTF8(value) + 1);
+		return buffer;
+	});
+	if (extremeStr)
+	{
+		gStartupExtremeOverride = ParseExtremeMode(extremeStr);
+		free(extremeStr);
+	}
 	// Read URL query parameters via JavaScript
 	// E.g. index.html?level=0&skipMenu=1&terrainFile=custom.ter
 	char* levelStr = (char*) EM_ASM_PTR({

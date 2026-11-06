@@ -41,6 +41,64 @@ static int32_t ReadShapeTableI32(const uint8_t* data)
 		((uint32_t)data[2] << 8) | data[3]);
 }
 
+static bool ShapeRange(size_t size, size_t base, int32_t offset, size_t length)
+{
+	int64_t start = (int64_t)base + offset;
+	return start >= 0 && (uint64_t)start <= size && length <= size - (size_t)start;
+}
+
+static int32_t ReadShapeNativeI32(const void* data)
+{
+	int32_t value;
+	memcpy(&value, data, sizeof(value));
+	return value;
+}
+
+static int32_t UnpackShapeI32(void* data)
+{
+	int32_t value = ReadShapeTableI32(data);
+	memcpy(data, &value, sizeof(value));
+	return value;
+}
+
+static int16_t UnpackShapeI16(void* data)
+{
+	int16_t value = (int16_t)ReadShapeTableU16(data);
+	memcpy(data, &value, sizeof(value));
+	return value;
+}
+
+static bool IsShapeValid(const uint8_t* data, size_t size, size_t base)
+{
+	if (!ShapeRange(size, base, 0, 10)) return false;
+	int32_t frameList = ReadShapeTableI32(data + base + 2);
+	int32_t animList = ReadShapeTableI32(data + base + 6);
+	if (!ShapeRange(size, base, frameList, 2) || !ShapeRange(size, base, animList, 2)) return false;
+	uint16_t frames = ReadShapeTableU16(data + base + frameList);
+	uint16_t animations = ReadShapeTableU16(data + base + animList);
+	if (frames > INT16_MAX || animations > INT16_MAX ||
+		!ShapeRange(size, base, frameList, 2 + (size_t)frames * 4) ||
+		!ShapeRange(size, base, animList, 2 + (size_t)animations * 4)) return false;
+	for (uint16_t i = 0; i < frames; i++)
+	{
+		int32_t offset = ReadShapeTableI32(data + base + frameList + 2 + i * 4);
+		if (!ShapeRange(size, base, offset, 16)) return false;
+		const uint8_t* frame = data + base + offset;
+		uint16_t width = ReadShapeTableU16(frame), height = ReadShapeTableU16(frame + 2);
+		int32_t maskOffset = ReadShapeTableI32(frame + 12);
+		if (width > INT16_MAX || height > INT16_MAX ||
+			!ShapeRange(size, base, ReadShapeTableI32(frame + 8), (size_t)width * height) ||
+			(maskOffset && !ShapeRange(size, base, maskOffset, (size_t)width * height))) return false;
+	}
+	for (uint16_t i = 0; i < animations; i++)
+	{
+		int32_t offset = ReadShapeTableI32(data + base + animList + 2 + i * 4);
+		if (!ShapeRange(size, base, offset, 1)) return false;
+		if (!ShapeRange(size, base, offset, 1 + (size_t)data[base + offset] * 4)) return false;
+	}
+	return true;
+}
+
 static bool IsShapeTableHeaderValid(Handle shapeTable)
 {
 	const uint8_t* data = (const uint8_t*)*shapeTable;
@@ -58,8 +116,58 @@ static bool IsShapeTableHeaderValid(Handle shapeTable)
 	shapeListOffset = ReadShapeTableI32(data + SF_HEADER__SHAPE_LIST);
 	if (shapeListOffset < 0 || (size_t)shapeListOffset + 2 > size) return false;
 	shapeCount = ReadShapeTableU16(data + shapeListOffset);
-	return shapeCount <= MAX_SHAPES_IN_FILE &&
-		(size_t)shapeListOffset + 2 + (size_t)shapeCount * sizeof(int32_t) <= size;
+	if (shapeCount > MAX_SHAPES_IN_FILE ||
+		(size_t)shapeListOffset + 2 + (size_t)shapeCount * sizeof(int32_t) > size) return false;
+	for (uint16_t i = 0; i < shapeCount; i++)
+	{
+		int32_t offset = ReadShapeTableI32(data + shapeListOffset + 2 + i * 4);
+		if (offset < 0 || !IsShapeValid(data, size, (size_t)offset)) return false;
+	}
+	return true;
+}
+
+static Handle LoadShapeFile(const char* path)
+{
+	Handle packed = LoadRawFile(path);
+	if (!packed) return nil;
+	size_t size = (size_t)GetHandleSize(packed);
+	const uint8_t* bytes = (const uint8_t*)*packed;
+	int32_t length = size >= 8 ? ReadShapeTableI32(bytes) : -1;
+	int32_t compression = size >= 8 ? ReadShapeTableI32(bytes + 4) : -1;
+	Handle output = nil;
+	if (length <= 0 || length > 64 * 1024 * 1024) goto done;
+	output = NewHandle(length);
+	if (!output) goto done;
+	size_t source = 8, destination = 0;
+	uint8_t* data = (uint8_t*)*output;
+	if (compression == 2)
+	{
+		if (size - 8 != (size_t)length) goto invalid;
+		memcpy(data, bytes + 8, length);
+		goto done;
+	}
+	if (compression != 0 && compression != 6) goto invalid;
+	while (source < size && destination < (size_t)length)
+	{
+		uint8_t control = bytes[source++];
+		size_t unit = compression == 6 ? 2 : 1;
+		bool repeated = (control & 128) != 0;
+		size_t count = compression == 0 && repeated ? 257 - control : (control & 127) + 1;
+		size_t inputLength = repeated ? unit : count * unit;
+		if (inputLength > size - source || count * unit > (size_t)length - destination) goto invalid;
+		for (size_t i = 0; i < count; i++)
+			memcpy(data + destination + i * unit, bytes + source + (repeated ? 0 : i * unit), unit);
+		source += inputLength;
+		destination += count * unit;
+	}
+	if (source != size || destination != (size_t)length) goto invalid;
+	goto done;
+invalid:
+	DisposeHandle(output);
+	output = nil;
+done:
+	DisposeHandle(packed);
+	return output;
 }
 
 /****************************/
@@ -270,6 +378,8 @@ int32_t	offset;
 
 void LoadShapeTable(const char* fileName, long groupNum)
 {
+	if (groupNum < 0 || groupNum >= MAX_SHAPE_GROUPS) return;
+	gNumShapesInFile[groupNum] = 0;
 					/* THE REAL WORK */
 
 	if (gShapeTableHandle[groupNum] != nil)						// see if zap existing shapetable
@@ -278,7 +388,7 @@ void LoadShapeTable(const char* fileName, long groupNum)
 		SDL_memset(gSHAPE_HEADER_Ptrs[groupNum], 0, sizeof(gSHAPE_HEADER_Ptrs[groupNum]));
 	}
 
-	gShapeTableHandle[groupNum] = LoadPackedFile(fileName);
+	gShapeTableHandle[groupNum] = LoadShapeFile(fileName);
 	if (gShapeTableHandle[groupNum] == nil)
 		return;
 	if (!IsShapeTableHeaderValid(gShapeTableHandle[groupNum]))
@@ -290,10 +400,18 @@ void LoadShapeTable(const char* fileName, long groupNum)
 	}
 
 	Ptr shapeTablePtr = *gShapeTableHandle[groupNum];						// get ptr to shape table
+	Handle original = NewHandle(GetHandleSize(gShapeTableHandle[groupNum]));
+	if (!original)
+	{
+		ZapShapeTable(groupNum);
+		return;
+	}
+	memcpy(*original, shapeTablePtr, GetHandleSize(original));
+	const uint8_t* source = (const uint8_t*)*original;
 
-	int32_t offsetToColorTable = UnpackI32BEInPlace(shapeTablePtr);			// get Color Table offset
+	int32_t offsetToColorTable = UnpackShapeI32(shapeTablePtr);
 
-	int16_t colorListSize = UnpackI16BEInPlace(shapeTablePtr + offsetToColorTable);	// # entries in color list
+	int16_t colorListSize = UnpackShapeI16(shapeTablePtr + offsetToColorTable);
 	GAME_ASSERT(colorListSize >= 0 && colorListSize <= 256);
 
 #if 0
@@ -331,11 +449,13 @@ void LoadShapeTable(const char* fileName, long groupNum)
 	// This is called whenever a shape table is moved in memory or loaded
 	//
 
-	int32_t offsetToShapeList = UnpackI32BEInPlace(shapeTablePtr + SF_HEADER__SHAPE_LIST);		// get ptr to offset to SHAPE_LIST
+	int32_t offsetToShapeList = ReadShapeTableI32(source + SF_HEADER__SHAPE_LIST);
+	UnpackShapeI32(shapeTablePtr + SF_HEADER__SHAPE_LIST);
 
 	Ptr shapeList = shapeTablePtr + offsetToShapeList;				// get ptr to SHAPE_LIST
 
-	gNumShapesInFile[groupNum] = UnpackI16BEInPlace(shapeList);		// get # shapes in the file
+	gNumShapesInFile[groupNum] = ReadShapeTableU16(source + offsetToShapeList);
+	UnpackShapeI16(shapeList);
 	shapeList += 2;
 
 	int32_t* offsetsToShapeHeaders = (int32_t*) shapeList;			// get offset to SHAPE_HEADER_n
@@ -343,32 +463,39 @@ void LoadShapeTable(const char* fileName, long groupNum)
 
 	for (int i = 0; i < gNumShapesInFile[groupNum]; i++)
 	{
-		Ptr shapeBase = shapeTablePtr + offsetsToShapeHeaders[i];
+		int32_t shapeOffset = ReadShapeTableI32(source + offsetToShapeList + 2 + i * 4);
+		Ptr shapeBase = shapeTablePtr + shapeOffset;
+		const uint8_t* sourceShape = source + shapeOffset;
 
 		gSHAPE_HEADER_Ptrs[groupNum][i] = shapeBase;	// save ptr to SHAPE_HEADER
 
-		int32_t offsetToFrameList	= UnpackI32BEInPlace(shapeBase + 2);
-		int16_t numFrames			= UnpackI16BEInPlace(shapeBase + offsetToFrameList);
+		int32_t offsetToFrameList = ReadShapeTableI32(sourceShape + 2);
+		int16_t numFrames = ReadShapeTableU16(sourceShape + offsetToFrameList);
+		UnpackShapeI32(shapeBase + 2);
+		UnpackShapeI16(shapeBase + offsetToFrameList);
 		int32_t* offsetsToFrameData	= (int32_t*) (shapeBase + offsetToFrameList + 2);
 		UnpackIntsBE(4, numFrames, offsetsToFrameData);
 
 		for (int f = 0; f < numFrames; f++)
 		{
-			Ptr frameBase = shapeBase + offsetsToFrameData[f];
+			Ptr frameBase = shapeBase + ReadShapeTableI32(sourceShape + offsetToFrameList + 2 + f * 4);
 
 			UnpackStructs(">hhhhll", 16, 1, frameBase);	// See struct FrameHeader
 		}
 
-		int32_t offsetToAnimList	= UnpackI32BEInPlace(shapeBase + 6);  // base+SHAPE_HEADER_ANIM_LIST
-		int16_t numAnims			= UnpackI16BEInPlace(shapeBase + offsetToAnimList);
+		int32_t offsetToAnimList = ReadShapeTableI32(sourceShape + 6);
+		int16_t numAnims = ReadShapeTableU16(sourceShape + offsetToAnimList);
+		UnpackShapeI32(shapeBase + 6);
+		UnpackShapeI16(shapeBase + offsetToAnimList);
 		int32_t* offsetsToAnimData	= (int32_t*) (shapeBase + offsetToAnimList + 2);
 		UnpackIntsBE(4, numAnims, offsetsToAnimData);
 
 		for (int a = 0; a < numAnims; a++)
 		{
-			Ptr animBase = shapeBase + offsetsToAnimData[a];
+			int32_t animationOffset = ReadShapeTableI32(sourceShape + offsetToAnimList + 2 + a * 4);
+			Ptr animBase = shapeBase + animationOffset;
 
-			uint8_t numCommands = animBase[0];		// aka "AnimLine"
+			uint8_t numCommands = sourceShape[animationOffset];
 
 			UnpackIntsBE(2, numCommands*2, animBase+1);
 			/*
@@ -383,6 +510,7 @@ void LoadShapeTable(const char* fileName, long groupNum)
 
 //		SDL_Log("Num Anims: %d    Num Frames: %d", numAnims, numFrames);
 	}
+	DisposeHandle(original);
 }
 
 /************************ GET FRAME HEADER ********************/
@@ -406,7 +534,7 @@ const FrameHeader* GetFrameHeader(
 	shapePtr = (const uint8_t*) gSHAPE_HEADER_Ptrs[groupNum][shapeNum];		// get ptr to SHAPE_HEADER
 	GAME_ASSERT(shapePtr);
 
-	int32_t offsetToFrameList = *(int32_t*) (shapePtr+2);					// get ptr to FRAME_LIST
+	int32_t offsetToFrameList = ReadShapeNativeI32(shapePtr + 2);
 	fl = (const FrameList*) (shapePtr + offsetToFrameList);
 
 	GAME_ASSERT_MESSAGE(frameNum < fl->numFrames, "Illegal Frame #");		// get ptr to FRAME_HEADER

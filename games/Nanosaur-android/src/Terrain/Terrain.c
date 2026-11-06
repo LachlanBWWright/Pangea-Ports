@@ -91,6 +91,30 @@ static int	gTerrainScrollBuffer[MAX_SUPERTILES_DEEP][MAX_SUPERTILES_WIDE];		// 2
 static int	gNumFreeSupertiles = 0;
 static	SuperTileMemoryType		*gSuperTileMemoryList = NULL;
 
+#ifdef PANGEA_ENABLE_SCRIPTING
+#include "../../../../shared/script/pangea_script.h"
+bool NanosaurScript_ReadTerrainCell(int row, int col, PangeaScriptVector3 points[4], bool* backward)
+{
+	if (!points || !backward || !gSuperTileMemoryList || row < 0 || col < 0 ||
+		row >= gTerrainTileDepth || col >= gTerrainTileWidth ||
+		row/SUPERTILE_SIZE >= MAX_SUPERTILES_DEEP || col/SUPERTILE_SIZE >= MAX_SUPERTILES_WIDE) return false;
+	int superTile = gTerrainScrollBuffer[row/SUPERTILE_SIZE][col/SUPERTILE_SIZE];
+	if (superTile < 0 || superTile >= MAX_SUPERTILES) return false;
+	SuperTileMemoryType* tile = &gSuperTileMemoryList[superTile];
+	if (tile->mode != SUPERTILE_MODE_USED) return false;
+	int r = row%SUPERTILE_SIZE, c = col%SUPERTILE_SIZE;
+	*backward = tile->splitAngle[r][c] == SPLIT_BACKWARD;
+	for (int i = 0; i < 4; i++) {
+		float x = (col + (i == 1 || i == 2))*TERRAIN_POLYGON_SIZE;
+		float z = (row + (i >= 2))*TERRAIN_POLYGON_SIZE;
+		bool second = tile->splitAngle[r][c] != SPLIT_ARBITRARY && (*backward ? i == 1 : i == 2);
+		TQ3PlaneEquation* plane = second ? &tile->tilePlanes2[r][c] : &tile->tilePlanes1[r][c];
+		points[i] = (PangeaScriptVector3){x,IntersectionOfYAndPlane(x,z,plane),z};
+	}
+	return true;
+}
+#endif
+
 
 int		gTerrainItemDeleteWindow_Near,gTerrainItemDeleteWindow_Far,
 		gTerrainItemDeleteWindow_Left,gTerrainItemDeleteWindow_Right;

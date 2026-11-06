@@ -6,6 +6,10 @@
 #include <filesystem>
 #include <system_error>
 
+#if defined(PANGEA_ENABLE_SCRIPTING) && PANGEA_ENABLE_SCRIPTING
+#include "script/pangea_script.h"
+#endif
+
 namespace PangeaEditor
 {
 inline std::filesystem::path dataRoot;
@@ -18,8 +22,13 @@ inline int Configure(int argc, char** argv)
 	{
 		if (std::strcmp(argv[i], "--editor-data-root-version") == 0)
 		{
-			std::puts("1");
+#if defined(PANGEA_ENABLE_SCRIPTING) && PANGEA_ENABLE_SCRIPTING && PANGEA_SCRIPT_CONTRACT_VERSION == 2
+			std::puts("2");
 			return 0;
+#else
+			std::fputs("This build does not include editor Lua scripting contract version 2\n", stderr);
+			return 2;
+#endif
 		}
 		if (std::strcmp(argv[i], "--data-dir") != 0) continue;
 		if (++i >= argc)

@@ -1,7 +1,11 @@
 #include "pangea_script_backend.h"
 #include "pangea_script_contract.h"
+#include "pangea_script_timers.h"
+#include "pangea_script_events.h"
 #include "pangea_presentation.h"
 #include "pangea_presentation_lua.h"
+#include "pangea_resources_source.h"
+#include "pangea_spatial_source.h"
 
 #include <lauxlib.h>
 #include <lua.h>
@@ -45,6 +49,33 @@ typedef struct PangeaScriptCheckpointResult
 	int checkpoint;
 } PangeaScriptCheckpointResult;
 
+#define PANGEA_LUA_DIAGNOSTIC_ENTRIES 32
+typedef struct ScriptDiagnosticLocation
+{
+	char callback[64];
+	char source[128];
+	int line;
+	bool hasObject;
+	PangeaScriptObjectHandle object;
+} ScriptDiagnosticLocation;
+
+typedef struct ScriptInstructionUsage
+{
+	ScriptDiagnosticLocation location;
+	unsigned int instructions;
+} ScriptInstructionUsage;
+
+typedef struct ScriptFrameDiagnostics
+{
+	int level;
+	unsigned int frame;
+	unsigned int instructions;
+	unsigned int unattributedInstructions;
+	int count;
+	bool truncated;
+	ScriptInstructionUsage entries[PANGEA_LUA_DIAGNOSTIC_ENTRIES];
+} ScriptFrameDiagnostics;
+
 struct PangeaScriptBackend
 {
 	lua_State* lua;
@@ -59,25 +90,35 @@ struct PangeaScriptBackend
 	uint32_t randomState;
 	bool hasCurrentObject;
 	PangeaScriptObjectHandle currentObject;
-	int runningTaskIndex;
 	int callbackDepth;
+	bool lastHookExecuted;
 	int remainingInstructions;
+	bool hasFrameBudget;
+	int budgetLevelNum;
+	unsigned int budgetFrameNum;
+	int remainingFrameInstructions;
+	char pendingCallback[64];
+	ScriptDiagnosticLocation activeLocation;
+	int activeUsageIndex;
+	bool hasActiveLocation;
+	bool hasPreviousFrameDiagnostics;
+	ScriptFrameDiagnostics frameDiagnostics;
+	ScriptFrameDiagnostics previousFrameDiagnostics;
+	ScriptDiagnosticLocation failureLocation;
+	ScriptDiagnosticLocation lastCallbackLocation;
+	char failureKind[24];
+	char failureMessage[512];
+	ScriptDiagnosticLocation rejectionLocation;
+	char rejectionMessage[512];
+	unsigned int rejectionCount;
+	unsigned int failureSerial;
+	unsigned int activeFailureSerial;
 	bool stagingNativeGuard;
+	PangeaScriptTimers timers;
 	struct
 	{
 		bool active;
-		int id;
-		int callbackReference;
-		float dueTimeSeconds;
-		float intervalSeconds;
-		bool repeating;
-		bool hasOwner;
-		PangeaScriptObjectHandle owner;
-	} timers[128];
-	int nextTimerId;
-	struct
-	{
-		bool active;
+		bool running;
 		int id;
 		int threadReference;
 		lua_State* thread;
@@ -86,17 +127,7 @@ struct PangeaScriptBackend
 		PangeaScriptObjectHandle owner;
 	} tasks[64];
 	int nextTaskId;
-	struct
-	{
-		bool active;
-		int id;
-		char eventName[64];
-		int callbackReference;
-		bool once;
-		bool hasOwner;
-		PangeaScriptObjectHandle owner;
-	} subscriptions[128];
-	int nextSubscriptionId;
+	PangeaScriptEvents events;
 	PangeaScriptPersistenceEntry persistence[PANGEA_LUA_PERSISTENCE_MAX_ENTRIES];
 	int persistentBytes;
 	PangeaScriptObjectiveResult objectiveResults[PANGEA_LUA_OBJECTIVE_RESULT_CAPACITY];
@@ -111,9 +142,12 @@ enum
 	PANGEA_LUA_LOAD_BUDGET = 1000000,
 	PANGEA_LUA_EVENT_BUDGET = 100000,
 	PANGEA_LUA_FRAME_BUDGET = 50000,
+	PANGEA_LUA_AGGREGATE_FRAME_BUDGET = 1000000,
 	PANGEA_LUA_API_VERSION = PANGEA_SCRIPT_API_VERSION,
 	PANGEA_LUA_MIN_API_VERSION = PANGEA_SCRIPT_API_VERSION,
 };
+
+#include "pangea_script_backend_inspector.inc"
 
 static int reject_context_write(lua_State* lua)
 {
@@ -193,12 +227,40 @@ static void copy_error(char* error, int capacity, const char* message)
 	if (error && capacity > 0) snprintf(error, (size_t) capacity, "%s", message ? message : "Lua error");
 }
 
+#include "pangea_script_diagnostics.inc"
+
 static void instruction_budget_hook(lua_State* lua, lua_Debug* debug)
 {
 	(void) debug;
 	PangeaScriptBackend* backend = *(PangeaScriptBackend**)lua_getextraspace(lua);
+	if (backend->hasFrameBudget)
+	{
+		DiagnosticScope diagnostic = begin_diagnostic_scope(backend, lua, 0, backend->activeLocation.callback);
+		record_instruction_usage(backend, backend->remainingFrameInstructions < 100 ? backend->remainingFrameInstructions : 100);
+		end_diagnostic_scope(backend, diagnostic);
+		backend->remainingFrameInstructions -= 100;
+		if (backend->remainingFrameInstructions <= 0)
+		{
+			backend->remainingFrameInstructions = 0;
+			luaL_error(lua, "script aggregate frame instruction budget exceeded");
+		}
+	}
 	backend->remainingInstructions -= 100;
 	if (backend->remainingInstructions <= 0) luaL_error(lua, "script instruction budget exceeded");
+}
+
+static bool admit_frame_instructions(PangeaScriptBackend* backend, char* error, int errorCapacity)
+{
+	if (!backend->hasFrameBudget) return true;
+	if (backend->remainingFrameInstructions <= 0)
+	{
+		copy_error(error, errorCapacity, "script aggregate frame instruction budget exceeded");
+		return false;
+	}
+	/* Reserve a hook quantum so short callbacks cannot evade the shared bound. */
+	backend->remainingFrameInstructions -= 100;
+	record_instruction_usage(backend, 100);
+	return true;
 }
 
 static int dispatch_callback(lua_State* lua)
@@ -212,6 +274,18 @@ static int dispatch_callback(lua_State* lua)
 static int traceback_handler(lua_State* lua)
 {
 	const char* message = lua_tostring(lua, 1);
+	PangeaScriptBackend* backend = *(PangeaScriptBackend**)lua_getextraspace(lua);
+	bool nestedFailure = backend->failureSerial != backend->activeFailureSerial &&
+		strcmp(backend->failureKind, "rejected-command") != 0;
+	if (!nestedFailure) record_diagnostic_failure(backend, "callback-error", message);
+	lua_Debug info = {0};
+	for (int level = 1; !nestedFailure && level < 32 && lua_getstack(lua, level, &info); level++)
+	{
+		if (!lua_getinfo(lua, "Sl", &info) || !info.what || !strcmp(info.what, "C")) continue;
+		snprintf(backend->failureLocation.source, sizeof(backend->failureLocation.source), "%s", info.source ? info.source : "");
+		backend->failureLocation.line = info.currentline > 0 ? info.currentline : 0;
+		break;
+	}
 	luaL_traceback(lua, lua, message ? message : "Lua error", 1);
 	return 1;
 }
@@ -220,6 +294,16 @@ static int protected_call(lua_State* lua, int arguments, int results, int budget
 {
 	int functionIndex = lua_gettop(lua) - arguments;
 	PangeaScriptBackend* backend=*(PangeaScriptBackend**)lua_getextraspace(lua);
+	DiagnosticScope diagnostic = begin_diagnostic_scope(backend, lua, functionIndex, backend->pendingCallback);
+	backend->lastCallbackLocation = backend->activeLocation;
+	if (!admit_frame_instructions(backend, error, errorCapacity))
+	{
+		record_diagnostic_failure(backend, "budget-exceeded", error);
+		end_diagnostic_scope(backend, diagnostic);
+		lua_settop(lua, functionIndex - 1);
+		return PANGEA_SCRIPT_BUDGET_EXCEEDED;
+	}
+	backend->lastHookExecuted = true;
 	lua_Hook previousHook=lua_gethook(lua);
 	int previousMask=lua_gethookmask(lua), previousCount=lua_gethookcount(lua);
 	if (!backend->callbackDepth) backend->remainingInstructions=budget;
@@ -233,9 +317,20 @@ static int protected_call(lua_State* lua, int arguments, int results, int budget
 	lua_sethook(lua, previousHook, previousMask, previousCount);
 	backend->callbackDepth--;
 	lua_remove(lua, functionIndex);
-	if (status == LUA_OK) return PANGEA_SCRIPT_OK;
+	if (status == LUA_OK)
+	{
+		backend->lastCallbackLocation = backend->activeLocation;
+		end_diagnostic_scope(backend, diagnostic);
+		return PANGEA_SCRIPT_OK;
+	}
 	const char* message = lua_type(lua, -1) == LUA_TSTRING ? lua_tostring(lua, -1) : "Lua error";
-	bool budgetExceeded = status == LUA_ERRMEM || strstr(message, "instruction budget");
+	bool budgetExceeded = status == LUA_ERRMEM || strstr(message, "instruction budget") ||
+		backend->remainingInstructions <= 0 || (backend->hasFrameBudget && backend->remainingFrameInstructions <= 0);
+	if (backend->failureSerial == backend->activeFailureSerial)
+		record_diagnostic_failure(backend, budgetExceeded ? "budget-exceeded" : "callback-error", message);
+	snprintf(backend->failureKind, sizeof(backend->failureKind), "%s", budgetExceeded ? "budget-exceeded" : "callback-error");
+	snprintf(backend->failureMessage, sizeof(backend->failureMessage), "%s", message);
+	end_diagnostic_scope(backend, diagnostic);
 	copy_error(error, errorCapacity, message);
 	lua_pop(lua, 1);
 	return budgetExceeded ? PANGEA_SCRIPT_BUDGET_EXCEEDED : PANGEA_SCRIPT_RUNTIME_ERROR;
@@ -373,7 +468,7 @@ static int read_optional_native_byte(lua_State* lua, int tableIndex, const char*
 	return 1;
 }
 
-static int lua_spawn_native(lua_State* lua)
+static int lua_spawn_native_legacy(lua_State* lua)
 {
 	char id[96];
 	if (lua_isinteger(lua, 1)) snprintf(id, sizeof(id), "%lld", (long long) lua_tointeger(lua, 1));
@@ -394,26 +489,13 @@ static int lua_spawn_native(lua_State* lua)
 	}
 	PangeaScriptObjectHandle handle = {0};
 	PangeaScriptStatus status = PangeaScript_SpawnNative(id, position.x, position.y, position.z, params, &handle);
+	PangeaScript_RecordCommandWithMessage("pangea.spawn.native", handle, status, PangeaScript_GetLastError());
 	if (status == PANGEA_SCRIPT_OK && handle.id > 0) push_handle(lua, handle); else lua_pushnil(lua);
 	return 1;
 }
 
 static int lua_spawn_native_result(lua_State* lua)
-{
-	lua_spawn_native(lua);
-	bool hasHandle = !lua_isnil(lua, -1);
-	lua_createtable(lua, 0, 4);
-	lua_pushboolean(lua, PangeaScript_GetLastStatus() == PANGEA_SCRIPT_OK); lua_setfield(lua, -2, "ok");
-	lua_pushinteger(lua, PangeaScript_GetLastStatus()); lua_setfield(lua, -2, "code");
-	static const char* statusNames[] = {"ok", "not-enabled", "file-not-found", "parse-error", "runtime-error", "bad-argument", "budget-exceeded", "incompatible-item", "config-error"};
-	int status = PangeaScript_GetLastStatus();
-	const char* statusName = status >= 0 && status < (int)(sizeof(statusNames) / sizeof(statusNames[0])) ? statusNames[status] : "unknown";
-	lua_pushstring(lua, statusName); lua_setfield(lua, -2, "reason");
-	lua_pushstring(lua, PangeaScript_GetLastError()); lua_setfield(lua, -2, "message");
-	if (hasHandle) { lua_pushvalue(lua, -2); lua_setfield(lua, -2, "primary"); }
-	lua_remove(lua, -2);
-	return 1;
-}
+;
 
 static const char* status_name(PangeaScriptStatus status)
 {
@@ -449,7 +531,13 @@ static int push_player_command_result(lua_State* lua, PangeaScriptStatus status,
 	return 1;
 }
 
-static int lua_spawn_scripted(lua_State* lua)
+static int record_player_command_result(lua_State* lua, const char* command, PangeaScriptStatus status, const char* message, int playerNum)
+{
+	PangeaScript_RecordCommandWithMessage(command, (PangeaScriptObjectHandle){playerNum, 0}, status, message);
+	return push_player_command_result(lua, status, message, playerNum);
+}
+
+static int lua_spawn_scripted_legacy(lua_State* lua)
 {
 	const char* id = luaL_checkstring(lua, 1);
 	PangeaScriptVector3 position;
@@ -532,6 +620,7 @@ static int lua_spawn_scripted(lua_State* lua)
 	}
 	PangeaScriptObjectHandle handle = {0};
 	PangeaScriptStatus status = PangeaScript_RegisterScriptedObject(id, position.x, position.y, position.z, &handle);
+	PangeaScript_RecordCommandWithMessage("pangea.spawn.scripted", handle, status, PangeaScript_GetLastError());
 	if (status != PANGEA_SCRIPT_OK || handle.id <= 0) { lua_pushnil(lua); return 1; }
 	if (hasScale && !PangeaScript_SetObjectScale(handle, scale))
 	{
@@ -832,6 +921,23 @@ static int lua_object_set_health_result(lua_State* lua) { return set_combat_valu
 static int lua_object_set_damage(lua_State* lua) { return set_combat_value(lua,false,false); }
 static int lua_object_set_damage_result(lua_State* lua) { return set_combat_value(lua,false,true); }
 
+static int lua_object_set_opacity_result(lua_State* lua)
+{
+	PangeaScriptObjectHandle handle;
+	if (!read_handle(lua, 1, &handle) || lua_type(lua, 2) != LUA_TNUMBER)
+		return push_object_argument_error(lua, "A live handle and numeric opacity are required");
+	(void) PangeaScript_SetObjectOpacity(handle, (float)lua_tonumber(lua, 2));
+	return push_object_command_result(lua, PangeaScript_GetLastStatus(), PangeaScript_GetLastError(), true, handle);
+}
+
+static int lua_object_set_opacity(lua_State* lua)
+{
+	PangeaScriptObjectHandle handle;
+	lua_pushboolean(lua, read_handle(lua, 1, &handle) && lua_type(lua, 2) == LUA_TNUMBER &&
+		PangeaScript_SetObjectOpacity(handle, (float)lua_tonumber(lua, 2)));
+	return 1;
+}
+
 static int lua_input_get(lua_State* lua)
 {
 	lua_Integer player=lua_isnoneornil(lua,1) ? 0 : lua_isinteger(lua,1) ? lua_tointeger(lua,1) : -1;
@@ -894,16 +1000,36 @@ static int lua_world_categories(lua_State* lua)
 	{
 		lua_pushstring(lua,ops->collisionCategories[i].name); lua_rawseti(lua,-2,i+1);
 	}
+	int next = ops ? ops->collisionCategoryCount+1 : 1;
+	if (ops && ops->visitGeometry) {
+		lua_pushstring(lua,"world"); lua_rawseti(lua,-2,next++);
+		if (ops->geometrySurfaces & (1u << PANGEA_SCRIPT_SURFACE_TERRAIN)) { lua_pushstring(lua,"terrain"); lua_rawseti(lua,-2,next++); }
+		if (ops->geometrySurfaces & (1u << PANGEA_SCRIPT_SURFACE_FENCE)) { lua_pushstring(lua,"fence"); lua_rawseti(lua,-2,next++); }
+	}
 	return 1;
+}
+
+static int push_query_status(lua_State* lua, PangeaScriptStatus status)
+{
+	const char* message=status==PANGEA_SCRIPT_OK ? "" :
+		status==PANGEA_SCRIPT_BAD_ARGUMENT ? "Query requires finite coordinates, ordered bounds and a supported category" :
+		status==PANGEA_SCRIPT_INCOMPATIBLE_ITEM ? "Requested collision geometry is unavailable in this game mode" :
+		status==PANGEA_SCRIPT_BUDGET_EXCEEDED ? "Collision query exceeded its traversal or result budget" :
+		"Native collision traversal did not complete; no partial result is returned";
+	push_object_command_result(lua,status,message,false,(PangeaScriptObjectHandle){0});
+	return 2;
 }
 
 static int lua_world_overlap_box(lua_State* lua)
 {
-	PangeaScriptBounds bounds; PangeaScriptObjectHandle results[64]; int count=0;
-	if (!read_bounds(lua,1,&bounds) || lua_type(lua,2)!=LUA_TSTRING || !PangeaScript_OverlapBox(&bounds,lua_tostring(lua,2),results,64,&count)) { lua_pushnil(lua); return 1; }
+	PangeaScriptBounds bounds; PangeaScriptObjectHandle results[65]; int count=0;
+	PangeaScriptStatus status=PANGEA_SCRIPT_BAD_ARGUMENT;
+	if (read_bounds(lua,1,&bounds) && lua_type(lua,2)==LUA_TSTRING) status=PangeaScript_OverlapBoxResult(&bounds,lua_tostring(lua,2),results,65,&count);
+	if (status==PANGEA_SCRIPT_OK && count>64) status=PANGEA_SCRIPT_BUDGET_EXCEEDED;
+	if (status!=PANGEA_SCRIPT_OK) { lua_pushnil(lua); return push_query_status(lua,status); }
 	lua_createtable(lua,count,0);
 	for (int i=0; i<count; i++) { push_handle(lua,results[i]); lua_rawseti(lua,-2,i+1); }
-	return 1;
+	return push_query_status(lua,status);
 }
 
 static int lua_player_state_fields(lua_State* lua)
@@ -1024,8 +1150,9 @@ static int lua_object_bounds(lua_State* lua)
 
 static void push_collision_hit(lua_State* lua, const PangeaScriptCollisionHit* hit)
 {
-	lua_createtable(lua,0,4);
-	push_handle(lua,hit->object); lua_setfield(lua,-2,"object");
+	lua_createtable(lua,0,5);
+	if (hit->object.id) { push_handle(lua,hit->object); lua_setfield(lua,-2,"object"); }
+	lua_pushstring(lua, hit->surface == PANGEA_SCRIPT_SURFACE_TERRAIN ? "terrain" : hit->surface == PANGEA_SCRIPT_SURFACE_FENCE ? "fence" : "object"); lua_setfield(lua,-2,"surface");
 	lua_pushnumber(lua,hit->fraction); lua_setfield(lua,-2,"fraction");
 	push_vector(lua,hit->position.x,hit->position.y,hit->position.z); lua_setfield(lua,-2,"position");
 	push_vector(lua,hit->normal.x,hit->normal.y,hit->normal.z); lua_setfield(lua,-2,"normal");
@@ -1033,27 +1160,44 @@ static void push_collision_hit(lua_State* lua, const PangeaScriptCollisionHit* h
 
 static int lua_world_raycast(lua_State* lua)
 {
-	PangeaScriptVector3 from,to; PangeaScriptObjectHandle ignore={0}; PangeaScriptCollisionHit hit;
-	if (!read_vector(lua,1,&from) || !read_vector(lua,2,&to) || lua_type(lua,3)!=LUA_TSTRING ||
-		(!lua_isnoneornil(lua,4) && !read_handle(lua,4,&ignore)) || !PangeaScript_Raycast(&from,&to,lua_tostring(lua,3),ignore,&hit) || !hit.object.id) { lua_pushnil(lua); return 1; }
-	push_collision_hit(lua,&hit); return 1;
+	PangeaScriptVector3 from,to; PangeaScriptObjectHandle ignore={0}; PangeaScriptCollisionHit hit={0};
+	PangeaScriptStatus status=PANGEA_SCRIPT_BAD_ARGUMENT;
+	if (read_vector(lua,1,&from) && read_vector(lua,2,&to) && lua_type(lua,3)==LUA_TSTRING &&
+		(lua_isnoneornil(lua,4) || read_handle(lua,4,&ignore))) status=PangeaScript_RaycastResult(&from,&to,lua_tostring(lua,3),ignore,&hit);
+	if (status==PANGEA_SCRIPT_OK && hit.surface) push_collision_hit(lua,&hit); else lua_pushnil(lua);
+	return push_query_status(lua,status);
 }
 
 static int lua_world_sweep_box(lua_State* lua)
 {
-	PangeaScriptBounds bounds; PangeaScriptVector3 delta; PangeaScriptObjectHandle ignore={0}; PangeaScriptCollisionHit hit;
-	if (!read_bounds(lua,1,&bounds) || !read_vector(lua,2,&delta) || lua_type(lua,3)!=LUA_TSTRING ||
-		(!lua_isnoneornil(lua,4) && !read_handle(lua,4,&ignore)) || !PangeaScript_SweepBox(&bounds,&delta,lua_tostring(lua,3),ignore,&hit) || !hit.object.id) { lua_pushnil(lua); return 1; }
-	push_collision_hit(lua,&hit); return 1;
+	PangeaScriptBounds bounds; PangeaScriptVector3 delta; PangeaScriptObjectHandle ignore={0}; PangeaScriptCollisionHit hit={0};
+	PangeaScriptStatus status=PANGEA_SCRIPT_BAD_ARGUMENT;
+	if (read_bounds(lua,1,&bounds) && read_vector(lua,2,&delta) && lua_type(lua,3)==LUA_TSTRING &&
+		(lua_isnoneornil(lua,4) || read_handle(lua,4,&ignore))) status=PangeaScript_SweepBoxResult(&bounds,&delta,lua_tostring(lua,3),ignore,&hit);
+	if (status==PANGEA_SCRIPT_OK && hit.surface) push_collision_hit(lua,&hit); else lua_pushnil(lua);
+	return push_query_status(lua,status);
 }
 
 static int lua_object_move_kinematic(lua_State* lua)
 {
 	PangeaScriptObjectHandle handle={0}; PangeaScriptVector3 delta; PangeaScriptKinematicResult result={0};
+	PangeaScriptVector3 before = {0};
 	PangeaScriptStatus status=PANGEA_SCRIPT_BAD_ARGUMENT;
-	if (read_handle(lua,1,&handle) && read_vector(lua,2,&delta) && lua_type(lua,3)==LUA_TSTRING) status=PangeaScript_MoveKinematic(handle,&delta,lua_tostring(lua,3),&result);
+	if (read_handle(lua,1,&handle) && read_vector(lua,2,&delta) && lua_type(lua,3)==LUA_TSTRING)
+	{
+		(void) PangeaScript_GetObjectPosition(handle, &before);
+		status=PangeaScript_MoveKinematic(handle,&delta,lua_tostring(lua,3),&result);
+	}
 	push_object_command_result(lua,status,status==PANGEA_SCRIPT_BAD_ARGUMENT ? "Live handle, finite displacement and collision category are required" : PangeaScript_GetLastError(),handle.id>0,handle);
-	if (status==PANGEA_SCRIPT_OK) { push_vector(lua,result.position.x,result.position.y,result.position.z); lua_setfield(lua,-2,"position"); }
+	if (status==PANGEA_SCRIPT_OK)
+	{
+		push_vector(lua,result.position.x,result.position.y,result.position.z); lua_setfield(lua,-2,"position");
+		PangeaScriptVector3 applied = {result.position.x-before.x, result.position.y-before.y, result.position.z-before.z};
+		push_vector(lua, applied.x, applied.y, applied.z); lua_setfield(lua, -2, "appliedDelta");
+		bool reached = fabsf(delta.x-applied.x)<0.01f && fabsf(delta.y-applied.y)<0.01f && fabsf(delta.z-applied.z)<0.01f;
+		lua_pushboolean(lua, reached); lua_setfield(lua, -2, "completed");
+		lua_pushboolean(lua, !reached); lua_setfield(lua, -2, "blocked");
+	}
 	lua_createtable(lua,status==PANGEA_SCRIPT_OK ? result.contactCount : 0,0);
 	for (int i=0; status==PANGEA_SCRIPT_OK && i<result.contactCount; i++) { push_collision_hit(lua,&result.contacts[i]); lua_rawseti(lua,-2,i+1); }
 	lua_setfield(lua,-2,"contacts"); return 1;
@@ -1248,8 +1392,7 @@ static int lua_object_capture_checkpoint(lua_State* lua)
 		lua_pushboolean(lua, false);
 		return 1;
 	}
-	PangeaScriptBackend_CaptureObjectCheckpointState(backend, handle);
-	lua_pushboolean(lua, true);
+	lua_pushboolean(lua, PangeaScriptBackend_CaptureObjectCheckpointState(backend, handle));
 	return 1;
 }
 
@@ -1266,9 +1409,10 @@ static int lua_object_restore_checkpoint(lua_State* lua)
 	return 1;
 }
 
-static bool clone_checkpoint_value(lua_State* lua, int index, int depth)
+static bool clone_checkpoint_value(lua_State* lua, int index, int depth, int* remaining, const char* path, char* error, int capacity)
 {
 	int stackBase = lua_gettop(lua);
+	if (--*remaining<0) { snprintf(error,capacity,"Checkpoint exceeds 4096 values at %s",path); return false; }
 	if (lua_isnil(lua, index))
 	{
 		lua_pushnil(lua);
@@ -1279,9 +1423,11 @@ static bool clone_checkpoint_value(lua_State* lua, int index, int depth)
 		lua_pushboolean(lua, lua_toboolean(lua, index));
 		return true;
 	}
-	if (lua_isnumber(lua, index))
+	if (lua_type(lua, index)==LUA_TNUMBER)
 	{
-		lua_pushnumber(lua, lua_tonumber(lua, index));
+		if (!isfinite(lua_tonumber(lua,index))) { snprintf(error,capacity,"Nonfinite checkpoint number at %s",path); return false; }
+		if (lua_isinteger(lua,index)) lua_pushinteger(lua,lua_tointeger(lua,index));
+		else lua_pushnumber(lua, lua_tonumber(lua, index));
 		return true;
 	}
 	if (lua_isstring(lua, index))
@@ -1293,7 +1439,10 @@ static bool clone_checkpoint_value(lua_State* lua, int index, int depth)
 		return true;
 	}
 	if (!lua_istable(lua, index) || depth >= 8)
+	{
+		snprintf(error,capacity,"Unsupported checkpoint value or nesting beyond eight tables at %s",path);
 		return false;
+	}
 
 	int sourceIndex = lua_absindex(lua, index);
 	lua_createtable(lua, 0, 8);
@@ -1301,8 +1450,15 @@ static bool clone_checkpoint_value(lua_State* lua, int index, int depth)
 	lua_pushnil(lua);
 	while (lua_next(lua, sourceIndex) != 0)
 	{
-		if (!clone_checkpoint_value(lua, -2, depth + 1) || !clone_checkpoint_value(lua, -2, depth + 1))
+		char childPath[256];
+		if (lua_type(lua,-2)==LUA_TSTRING) snprintf(childPath,sizeof(childPath),"%.160s.%.80s",path,lua_tostring(lua,-2));
+		else if (lua_isinteger(lua,-2)) snprintf(childPath,sizeof(childPath),"%.200s[%lld]",path,(long long)lua_tointeger(lua,-2));
+		else snprintf(childPath,sizeof(childPath),"%.220s[unsupported-key]",path);
+		if ((lua_type(lua,-2)!=LUA_TSTRING && lua_type(lua,-2)!=LUA_TNUMBER && lua_type(lua,-2)!=LUA_TBOOLEAN) ||
+			!clone_checkpoint_value(lua, -2, depth + 1,remaining,childPath,error,capacity) ||
+			!clone_checkpoint_value(lua, -2, depth + 1,remaining,childPath,error,capacity))
 		{
+			if (!error[0]) snprintf(error,capacity,"Unsupported checkpoint key at %s",childPath);
 			lua_settop(lua, stackBase);
 			return false;
 		}
@@ -1355,6 +1511,8 @@ static void clear_object_registry_table(lua_State* lua, const char* registryName
 	lua_pop(lua, 1);
 }
 
+#include "pangea_resources_lua.inc"
+
 void PangeaScriptBackend_ClearObjectState(PangeaScriptBackend* backend, PangeaScriptObjectHandle handle)
 {
 	if (!backend || !backend->lua) return;
@@ -1366,32 +1524,19 @@ void PangeaScriptBackend_ClearObjectState(PangeaScriptBackend* backend, PangeaSc
 void PangeaScriptBackend_ClearObjectResources(PangeaScriptBackend* backend, PangeaScriptObjectHandle handle)
 {
 	if (!backend || !backend->lua) return;
+	PangeaScriptBackend_ClearResourceGroups(backend, handle, "owner-destroy");
 	PangeaPresentation_ClearOwner(handle.id,handle.generation);
-	for (int i = 0; i < (int)(sizeof(backend->timers) / sizeof(backend->timers[0])); i++)
-	{
-		if (!backend->timers[i].active || !backend->timers[i].hasOwner ||
-			backend->timers[i].owner.id != handle.id || backend->timers[i].owner.generation != handle.generation)
-			continue;
-		luaL_unref(backend->lua, LUA_REGISTRYINDEX, backend->timers[i].callbackReference);
-		backend->timers[i].active = false;
-	}
+	PangeaScriptTimers_ReleaseOwner(&backend->timers, backend->lua, handle);
 	for (int i = 0; i < (int)(sizeof(backend->tasks) / sizeof(backend->tasks[0])); i++)
 	{
 		if (!backend->tasks[i].active || !backend->tasks[i].hasOwner ||
 			backend->tasks[i].owner.id != handle.id || backend->tasks[i].owner.generation != handle.generation)
 			continue;
-		if (i != backend->runningTaskIndex)
+		if (!backend->tasks[i].running)
 			luaL_unref(backend->lua, LUA_REGISTRYINDEX, backend->tasks[i].threadReference);
 		backend->tasks[i].active = false;
 	}
-	for (int i = 0; i < (int)(sizeof(backend->subscriptions) / sizeof(backend->subscriptions[0])); i++)
-	{
-		if (!backend->subscriptions[i].active || !backend->subscriptions[i].hasOwner ||
-			backend->subscriptions[i].owner.id != handle.id || backend->subscriptions[i].owner.generation != handle.generation)
-			continue;
-		luaL_unref(backend->lua, LUA_REGISTRYINDEX, backend->subscriptions[i].callbackReference);
-		backend->subscriptions[i].active = false;
-	}
+	PangeaScriptEvents_ReleaseOwner(&backend->events, backend->lua, handle);
 }
 
 static void clear_lua_table(lua_State* lua, int index)
@@ -1407,10 +1552,11 @@ static void clear_lua_table(lua_State* lua, int index)
 	}
 }
 
-void PangeaScriptBackend_CaptureObjectCheckpointState(PangeaScriptBackend* backend, PangeaScriptObjectHandle handle)
+static bool capture_checkpoint_state(PangeaScriptBackend* backend, PangeaScriptObjectHandle handle, char* error, int capacity)
 {
-	if (!backend || !backend->lua || !push_object_registry_table(backend->lua, "PangeaObjectStates", handle, false))
-		return;
+	if (!backend || !backend->lua) return false;
+	int stackBase=lua_gettop(backend->lua);
+	if (!push_object_registry_table(backend->lua, "PangeaObjectStates", handle, true)) return false;
 	int stateIndex = lua_absindex(backend->lua, -1);
 
 	/* Build the snapshot off to the side so unsupported values cannot publish
@@ -1424,25 +1570,23 @@ void PangeaScriptBackend_CaptureObjectCheckpointState(PangeaScriptBackend* backe
 		lua_setfield(backend->lua, LUA_REGISTRYINDEX, "PangeaObjectCheckpointStates");
 	}
 	int checkpointRegistryIndex = lua_absindex(backend->lua, -1);
-	lua_createtable(backend->lua, 0, 8);
-	int snapshotIndex = lua_absindex(backend->lua, -1);
-	int stackBase = lua_gettop(backend->lua) - 3;
-	lua_pushnil(backend->lua);
-	while (lua_next(backend->lua, stateIndex) != 0)
+	int remaining=4096;
+	if (!clone_checkpoint_value(backend->lua,stateIndex,0,&remaining,"state",error,capacity))
 	{
-		if (!clone_checkpoint_value(backend->lua, -2, 0) || !clone_checkpoint_value(backend->lua, -2, 0))
-		{
-			lua_settop(backend->lua, stackBase);
-			return;
-		}
-		lua_rawset(backend->lua, snapshotIndex);
-		lua_pop(backend->lua, 1);
+		lua_settop(backend->lua,stackBase);
+		return false;
 	}
 	char key[48];
 	snprintf(key, sizeof(key), "%d:%u", handle.id, handle.generation);
-	lua_pushvalue(backend->lua, snapshotIndex);
 	lua_setfield(backend->lua, checkpointRegistryIndex, key);
 	lua_settop(backend->lua, stackBase);
+	return true;
+}
+
+bool PangeaScriptBackend_CaptureObjectCheckpointState(PangeaScriptBackend* backend, PangeaScriptObjectHandle handle)
+{
+	char error[512]={0};
+	return capture_checkpoint_state(backend,handle,error,sizeof(error));
 }
 
 bool PangeaScriptBackend_RestoreObjectCheckpointState(PangeaScriptBackend* backend, PangeaScriptObjectHandle handle)
@@ -1457,15 +1601,20 @@ bool PangeaScriptBackend_RestoreObjectCheckpointState(PangeaScriptBackend* backe
 	}
 	int stateIndex = lua_absindex(backend->lua, -1);
 	int stackBase = lua_gettop(backend->lua) - 2;
+	int remaining=4096;
+	char error[512]={0};
+	if (!clone_checkpoint_value(backend->lua,snapshotIndex,0,&remaining,"state",error,sizeof(error)))
+	{
+		lua_settop(backend->lua,stackBase);
+		return false;
+	}
+	int restoredIndex=lua_absindex(backend->lua,-1);
 	clear_lua_table(backend->lua, stateIndex);
 	lua_pushnil(backend->lua);
-	while (lua_next(backend->lua, snapshotIndex) != 0)
+	while (lua_next(backend->lua, restoredIndex) != 0)
 	{
-		if (!clone_checkpoint_value(backend->lua, -2, 0) || !clone_checkpoint_value(backend->lua, -2, 0))
-		{
-			lua_settop(backend->lua, stackBase);
-			return false;
-		}
+		lua_pushvalue(backend->lua,-2);
+		lua_pushvalue(backend->lua,-2);
 		lua_rawset(backend->lua, stateIndex);
 		lua_pop(backend->lua, 1);
 	}
@@ -1476,24 +1625,15 @@ bool PangeaScriptBackend_RestoreObjectCheckpointState(PangeaScriptBackend* backe
 void PangeaScriptBackend_ResetObjectStates(PangeaScriptBackend* backend)
 {
 	if (!backend || !backend->lua) return;
-	for (int i = 0; i < (int)(sizeof(backend->timers) / sizeof(backend->timers[0])); i++)
-	{
-		if (backend->timers[i].active)
-			luaL_unref(backend->lua, LUA_REGISTRYINDEX, backend->timers[i].callbackReference);
-		backend->timers[i].active = false;
-	}
+	PangeaScriptBackend_ClearResourceGroups(backend, (PangeaScriptObjectHandle){0}, "level-unload");
+	PangeaScriptTimers_Clear(&backend->timers, backend->lua);
 	for (int i = 0; i < (int)(sizeof(backend->tasks) / sizeof(backend->tasks[0])); i++)
 	{
-		if (backend->tasks[i].active && i != backend->runningTaskIndex)
+		if (backend->tasks[i].active && !backend->tasks[i].running)
 			luaL_unref(backend->lua, LUA_REGISTRYINDEX, backend->tasks[i].threadReference);
 		backend->tasks[i].active = false;
 	}
-	for (int i = 0; i < (int)(sizeof(backend->subscriptions) / sizeof(backend->subscriptions[0])); i++)
-	{
-		if (backend->subscriptions[i].active)
-			luaL_unref(backend->lua, LUA_REGISTRYINDEX, backend->subscriptions[i].callbackReference);
-		backend->subscriptions[i].active = false;
-	}
+	PangeaScriptEvents_Clear(&backend->events, backend->lua);
 	lua_pushnil(backend->lua);
 	lua_setfield(backend->lua, LUA_REGISTRYINDEX, "PangeaObjectStates");
 	lua_pushnil(backend->lua);
@@ -1857,7 +1997,14 @@ static int lua_player_get(lua_State* lua)
 	}
 	lua_createtable(lua, 0, 9);
 	lua_pushinteger(lua, playerNum); lua_setfield(lua, -2, "playerNum");
+	PangeaScriptInputSnapshot input = {0};
+	bool local = !player.ai && (player.hasIdentity ? player.local : PangeaScript_GetInput(playerNum, &input));
+	lua_pushboolean(lua, player.ai); lua_setfield(lua, -2, "ai");
+	lua_pushboolean(lua, !player.ai); lua_setfield(lua, -2, "human");
+	lua_pushboolean(lua, local); lua_setfield(lua, -2, "localPlayer");
+	if (local) { lua_pushinteger(lua, player.hasIdentity ? player.viewport : playerNum); lua_setfield(lua, -2, "viewport"); }
 	push_vector(lua, player.position.x, player.position.y, player.position.z); lua_setfield(lua, -2, "position");
+	if (PangeaScript_ObjectExists(player.object)) { push_handle(lua, player.object); lua_setfield(lua, -2, "object"); }
 	if (player.hasVelocity)
 	{
 		push_vector(lua, player.velocity.x, player.velocity.y, player.velocity.z);
@@ -2617,7 +2764,6 @@ static int lua_player_command_result(lua_State* lua, PlayerCommandResultKind kin
 {
 	PangeaScriptBackend* backend = current_backend(lua);
 	int playerNum = -1;
-	PangeaScriptObjectHandle target = {playerNum, 0};
 	PangeaScriptPlayerSnapshot player = {0};
 	PangeaScriptStatus status = PANGEA_SCRIPT_OK;
 	const char* commandId = "";
@@ -2636,44 +2782,37 @@ static int lua_player_command_result(lua_State* lua, PlayerCommandResultKind kin
 	else commandId = "pangea.player.setVelocity";
 	if (!lua_isinteger(lua, 1))
 	{
-		PangeaScript_RecordCommand(commandId, target, PANGEA_SCRIPT_BAD_ARGUMENT);
-		return push_player_command_result(lua, PANGEA_SCRIPT_BAD_ARGUMENT, "Player index must be an integer", playerNum);
+		return record_player_command_result(lua, commandId, PANGEA_SCRIPT_BAD_ARGUMENT, "Player index must be an integer", playerNum);
 	}
 	playerNum = (int) lua_tointeger(lua, 1);
-	target.id = playerNum;
 
 	if (kind == PLAYER_COMMAND_SET_POSITION || kind == PLAYER_COMMAND_SET_VELOCITY)
 	{
 		if (!read_vector(lua, 2, &position))
 		{
-			PangeaScript_RecordCommand(commandId, target, PANGEA_SCRIPT_BAD_ARGUMENT);
-			return push_player_command_result(lua, PANGEA_SCRIPT_BAD_ARGUMENT, "Player position must contain finite x, y, and z values", playerNum);
+			return record_player_command_result(lua, commandId, PANGEA_SCRIPT_BAD_ARGUMENT, "Player position must contain finite x, y, and z values", playerNum);
 		}
 	}
 	else
 	{
 		if ((kind == PLAYER_COMMAND_SET_LIVES || kind == PLAYER_COMMAND_SET_SCORE) && !lua_isinteger(lua, 2))
 		{
-			PangeaScript_RecordCommand(commandId, target, PANGEA_SCRIPT_BAD_ARGUMENT);
-			return push_player_command_result(lua, PANGEA_SCRIPT_BAD_ARGUMENT, invalidMessage, playerNum);
+			return record_player_command_result(lua, commandId, PANGEA_SCRIPT_BAD_ARGUMENT, invalidMessage, playerNum);
 		}
 		if (kind == PLAYER_COMMAND_SET_SHIELD_ACTIVE && !lua_isboolean(lua, 2))
 		{
-			PangeaScript_RecordCommand(commandId, target, PANGEA_SCRIPT_BAD_ARGUMENT);
-			return push_player_command_result(lua, PANGEA_SCRIPT_BAD_ARGUMENT, invalidMessage, playerNum);
+			return record_player_command_result(lua, commandId, PANGEA_SCRIPT_BAD_ARGUMENT, invalidMessage, playerNum);
 		}
 		if (kind != PLAYER_COMMAND_SET_SHIELD_ACTIVE && !lua_isnumber(lua, 2))
 		{
-			PangeaScript_RecordCommand(commandId, target, PANGEA_SCRIPT_BAD_ARGUMENT);
-			return push_player_command_result(lua, PANGEA_SCRIPT_BAD_ARGUMENT, invalidMessage, playerNum);
+			return record_player_command_result(lua, commandId, PANGEA_SCRIPT_BAD_ARGUMENT, invalidMessage, playerNum);
 		}
 		if (kind == PLAYER_COMMAND_SET_LIVES || kind == PLAYER_COMMAND_SET_SCORE)
 			integerValue = (int64_t) lua_tointeger(lua, 2);
 		value = (float) lua_tonumber(lua, 2);
 		if ((kind == PLAYER_COMMAND_SET_LIVES && (integerValue < 0 || integerValue > 32767)) || (kind == PLAYER_COMMAND_SET_SCORE && (integerValue < 0 || integerValue > UINT32_MAX)) || (kind != PLAYER_COMMAND_SET_LIVES && kind != PLAYER_COMMAND_SET_SCORE && (!isfinite((double)value) || value < 0.0f || (kind == PLAYER_COMMAND_SET_HEALTH && value > 1.0f) || (kind == PLAYER_COMMAND_HEAL && value > 1.0f) || (kind == PLAYER_COMMAND_SET_INVULNERABLE && value > 3600.0f))))
 		{
-			PangeaScript_RecordCommand(commandId, target, PANGEA_SCRIPT_BAD_ARGUMENT);
-			return push_player_command_result(lua, PANGEA_SCRIPT_BAD_ARGUMENT, invalidMessage, playerNum);
+			return record_player_command_result(lua, commandId, PANGEA_SCRIPT_BAD_ARGUMENT, invalidMessage, playerNum);
 		}
 	}
 	if (!get_active_player(backend, playerNum, &player) || !player.active)
@@ -2718,12 +2857,11 @@ static int lua_player_command_result(lua_State* lua, PlayerCommandResultKind kin
 	else
 		status = backend->gameInfo.setPlayerVelocity(playerNum, &position);
 
-	PangeaScript_RecordCommand(commandId, target, status);
 	if (status == PANGEA_SCRIPT_OK)
-		return push_player_command_result(lua, status, "", playerNum);
+		return record_player_command_result(lua, commandId, status, "", playerNum);
 	if (status == PANGEA_SCRIPT_BAD_ARGUMENT)
-		return push_player_command_result(lua, status, "Player index is inactive or unavailable", playerNum);
-	return push_player_command_result(lua, status, unavailableMessage, playerNum);
+		return record_player_command_result(lua, commandId, status, "Player index is inactive or unavailable", playerNum);
+	return record_player_command_result(lua, commandId, status, unavailableMessage, playerNum);
 }
 
 static int lua_player_set_health_result(lua_State* lua)
@@ -2752,18 +2890,15 @@ static int lua_player_set_weapon_quantity_result(lua_State* lua)
 	int playerNum = -1;
 	int weaponType = -1;
 	int quantity = -1;
-	PangeaScriptObjectHandle target = {playerNum, 0};
 	PangeaScriptPlayerSnapshot player = {0};
 	PangeaScriptStatus status = PANGEA_SCRIPT_OK;
 	if (!lua_isinteger(lua, 1) || !lua_isinteger(lua, 2) || !lua_isinteger(lua, 3))
 	{
-		PangeaScript_RecordCommand("pangea.player.setWeaponQuantity", target, PANGEA_SCRIPT_BAD_ARGUMENT);
-		return push_player_command_result(lua, PANGEA_SCRIPT_BAD_ARGUMENT, "Player inventory arguments are invalid", playerNum);
+		return record_player_command_result(lua, "pangea.player.setWeaponQuantity", PANGEA_SCRIPT_BAD_ARGUMENT, "Player inventory arguments are invalid", playerNum);
 	}
 	playerNum = (int) lua_tointeger(lua, 1);
 	weaponType = (int) lua_tointeger(lua, 2);
 	quantity = (int) lua_tointeger(lua, 3);
-	target.id = playerNum;
 	if (weaponType < 0 || weaponType >= PANGEA_SCRIPT_PLAYER_INVENTORY_CAPACITY || quantity < 0 || quantity > 999)
 		status = PANGEA_SCRIPT_BAD_ARGUMENT;
 	else if (!get_active_player(backend, playerNum, &player) || !player.active)
@@ -2772,12 +2907,11 @@ static int lua_player_set_weapon_quantity_result(lua_State* lua)
 		status = PANGEA_SCRIPT_RUNTIME_ERROR;
 	else
 		status = backend->gameInfo.setPlayerWeaponQuantity(playerNum, weaponType, quantity);
-	PangeaScript_RecordCommand("pangea.player.setWeaponQuantity", target, status);
 	if (status == PANGEA_SCRIPT_OK)
-		return push_player_command_result(lua, status, "", playerNum);
+		return record_player_command_result(lua, "pangea.player.setWeaponQuantity", status, "", playerNum);
 	if (status == PANGEA_SCRIPT_BAD_ARGUMENT)
-		return push_player_command_result(lua, status, "Player inventory arguments are invalid or unavailable", playerNum);
-	return push_player_command_result(lua, status, "Player inventory mutation is unsupported by the active adapter", playerNum);
+		return record_player_command_result(lua, "pangea.player.setWeaponQuantity", status, "Player inventory arguments are invalid or unavailable", playerNum);
+	return record_player_command_result(lua, "pangea.player.setWeaponQuantity", status, "Player inventory mutation is unsupported by the active adapter", playerNum);
 }
 
 static int lua_player_set_key_result(lua_State* lua)
@@ -2785,18 +2919,15 @@ static int lua_player_set_key_result(lua_State* lua)
 	PangeaScriptBackend* backend = current_backend(lua);
 	int playerNum = -1;
 	int keyId = -1;
-	PangeaScriptObjectHandle target = {playerNum, 0};
 	PangeaScriptPlayerSnapshot player = {0};
 	PangeaScriptStatus status = PANGEA_SCRIPT_OK;
 	if (!lua_isinteger(lua, 1) || !lua_isinteger(lua, 2) || !lua_isboolean(lua, 3))
 	{
-		PangeaScript_RecordCommand("pangea.player.setKey", target, PANGEA_SCRIPT_BAD_ARGUMENT);
-		return push_player_command_result(lua, PANGEA_SCRIPT_BAD_ARGUMENT, "Player key arguments are invalid", playerNum);
+		return record_player_command_result(lua, "pangea.player.setKey", PANGEA_SCRIPT_BAD_ARGUMENT, "Player key arguments are invalid", playerNum);
 	}
 	playerNum = (int) lua_tointeger(lua, 1);
 	keyId = (int) lua_tointeger(lua, 2);
 	bool enabled = lua_toboolean(lua, 3) != 0;
-	target.id = playerNum;
 	if (keyId < 0 || keyId >= PANGEA_SCRIPT_PLAYER_KEY_CAPACITY)
 		status = PANGEA_SCRIPT_BAD_ARGUMENT;
 	else if (!get_active_player(backend, playerNum, &player) || !player.active)
@@ -2805,12 +2936,11 @@ static int lua_player_set_key_result(lua_State* lua)
 		status = PANGEA_SCRIPT_RUNTIME_ERROR;
 	else
 		status = backend->gameInfo.setPlayerKey(playerNum, keyId, enabled);
-	PangeaScript_RecordCommand("pangea.player.setKey", target, status);
 	if (status == PANGEA_SCRIPT_OK)
-		return push_player_command_result(lua, status, "", playerNum);
+		return record_player_command_result(lua, "pangea.player.setKey", status, "", playerNum);
 	if (status == PANGEA_SCRIPT_BAD_ARGUMENT)
-		return push_player_command_result(lua, status, "Player key arguments are invalid or unavailable", playerNum);
-	return push_player_command_result(lua, status, "Player key mutation is unsupported by the active adapter", playerNum);
+		return record_player_command_result(lua, "pangea.player.setKey", status, "Player key arguments are invalid or unavailable", playerNum);
+	return record_player_command_result(lua, "pangea.player.setKey", status, "Player key mutation is unsupported by the active adapter", playerNum);
 }
 
 static int lua_player_set_clover_count_result(lua_State* lua)
@@ -2819,17 +2949,14 @@ static int lua_player_set_clover_count_result(lua_State* lua)
 	int playerNum = -1;
 	int color = -1;
 	int count = -1;
-	PangeaScriptObjectHandle target = {playerNum, 0};
 	PangeaScriptPlayerSnapshot player = {0};
 	PangeaScriptStatus status = PANGEA_SCRIPT_OK;
 	if (!lua_isinteger(lua, 1) || !lua_isstring(lua, 2) || !lua_isinteger(lua, 3) || !read_clover_color(lua, 2, &color))
 	{
-		PangeaScript_RecordCommand("pangea.player.setCloverCount", target, PANGEA_SCRIPT_BAD_ARGUMENT);
-		return push_player_command_result(lua, PANGEA_SCRIPT_BAD_ARGUMENT, "Player clover arguments are invalid", playerNum);
+		return record_player_command_result(lua, "pangea.player.setCloverCount", PANGEA_SCRIPT_BAD_ARGUMENT, "Player clover arguments are invalid", playerNum);
 	}
 	playerNum = (int) lua_tointeger(lua, 1);
 	count = (int) lua_tointeger(lua, 3);
-	target.id = playerNum;
 	if (count < 0 || count > 999)
 		status = PANGEA_SCRIPT_BAD_ARGUMENT;
 	else if (!get_active_player(backend, playerNum, &player) || !player.active)
@@ -2838,12 +2965,11 @@ static int lua_player_set_clover_count_result(lua_State* lua)
 		status = PANGEA_SCRIPT_RUNTIME_ERROR;
 	else
 		status = backend->gameInfo.setPlayerCloverCount(playerNum, color, count);
-	PangeaScript_RecordCommand("pangea.player.setCloverCount", target, status);
 	if (status == PANGEA_SCRIPT_OK)
-		return push_player_command_result(lua, status, "", playerNum);
+		return record_player_command_result(lua, "pangea.player.setCloverCount", status, "", playerNum);
 	if (status == PANGEA_SCRIPT_BAD_ARGUMENT)
-		return push_player_command_result(lua, status, "Player clover arguments are invalid or unavailable", playerNum);
-	return push_player_command_result(lua, status, "Player clover mutation is unsupported by the active adapter", playerNum);
+		return record_player_command_result(lua, "pangea.player.setCloverCount", status, "Player clover arguments are invalid or unavailable", playerNum);
+	return record_player_command_result(lua, "pangea.player.setCloverCount", status, "Player clover mutation is unsupported by the active adapter", playerNum);
 }
 
 static int lua_player_heal_result(lua_State* lua)
@@ -2866,9 +2992,57 @@ static int lua_player_set_velocity_result(lua_State* lua)
 	return lua_player_command_result(lua, PLAYER_COMMAND_SET_VELOCITY);
 }
 
+static int lua_player_list(lua_State* lua)
+{
+	PangeaScriptBackend* backend = current_backend(lua);
+	const char* kind = "all";
+	if (lua_istable(lua, 1))
+	{
+		lua_getfield(lua, 1, "kind");
+		if (lua_type(lua, -1) == LUA_TSTRING) kind = lua_tostring(lua, -1);
+		lua_pop(lua, 1);
+	}
+	lua_newtable(lua);
+	int count = backend->gameInfo.getPlayerCount ? backend->gameInfo.getPlayerCount() : 0;
+	int output = 0;
+	for (int i = 0; i < count && i < 64; i++)
+	{
+		PangeaScriptPlayerSnapshot player = {0};
+		PangeaScriptInputSnapshot input = {0};
+		if (!get_active_player(backend, i, &player)) continue;
+		bool local = !player.ai && (player.hasIdentity ? player.local : PangeaScript_GetInput(i, &input));
+		if (strcmp(kind, "all") && !(strcmp(kind, "human") == 0 && !player.ai) &&
+			!(strcmp(kind, "ai") == 0 && player.ai) && !(strcmp(kind, "localHuman") == 0 && local)) continue;
+		lua_pushlightuserdata(lua, backend); lua_pushcclosure(lua, lua_player_get, 1);
+		lua_pushinteger(lua, i); lua_call(lua, 1, 1);
+		lua_rawseti(lua, -2, ++output);
+	}
+	return 1;
+}
+
 static int lua_level_current(lua_State* lua)
 {
 	lua_pushinteger(lua, current_backend(lua)->currentLevelNum);
+	return 1;
+}
+
+static int lua_level_state(lua_State* lua)
+{
+	(void)push_object_registry_table(lua, "PangeaObjectStates", (PangeaScriptObjectHandle){0}, true);
+	return 1;
+}
+
+static int lua_level_capture_checkpoint(lua_State* lua)
+{
+	char error[512]={0};
+	bool captured=capture_checkpoint_state(current_backend(lua),(PangeaScriptObjectHandle){0},error,sizeof(error));
+	push_object_command_result(lua,captured ? PANGEA_SCRIPT_OK : PANGEA_SCRIPT_BAD_ARGUMENT,error,false,(PangeaScriptObjectHandle){0});
+	return 1;
+}
+
+static int lua_level_restore_checkpoint(lua_State* lua)
+{
+	lua_pushboolean(lua, PangeaScriptBackend_RestoreObjectCheckpointState(current_backend(lua), (PangeaScriptObjectHandle){0}));
 	return 1;
 }
 
@@ -2893,28 +3067,19 @@ static int lua_time_level(lua_State* lua)
 static int schedule_timer(lua_State* lua, bool repeating)
 {
 	PangeaScriptBackend* backend = current_backend(lua);
-	float delaySeconds = (float) luaL_checknumber(lua, 1);
-	luaL_checktype(lua, 2, LUA_TFUNCTION);
-	if (!isfinite(delaySeconds) || delaySeconds < 0.0f || (repeating && delaySeconds == 0.0f))
-		return luaL_error(lua, repeating ? "interval must be finite and greater than zero" : "delay must be finite and zero or greater");
-	for (int i = 0; i < (int)(sizeof(backend->timers) / sizeof(backend->timers[0])); i++)
+	float delaySeconds = lua_type(lua,1)==LUA_TNUMBER ? (float)lua_tonumber(lua,1) : NAN;
+	if (!lua_isfunction(lua,2) || !isfinite(delaySeconds) || delaySeconds < 0.0f ||
+		(repeating && delaySeconds == 0.0f) || !isfinite(backend->currentLevelTimeSeconds+delaySeconds))
 	{
-		if (backend->timers[i].active) continue;
-		backend->nextTimerId++;
-		if (backend->nextTimerId <= 0) backend->nextTimerId = 1;
-		lua_pushvalue(lua, 2);
-		backend->timers[i].active = true;
-		backend->timers[i].id = backend->nextTimerId;
-		backend->timers[i].callbackReference = luaL_ref(lua, LUA_REGISTRYINDEX);
-		backend->timers[i].dueTimeSeconds = backend->currentLevelTimeSeconds + delaySeconds;
-		backend->timers[i].intervalSeconds = delaySeconds;
-		backend->timers[i].repeating = repeating;
-		backend->timers[i].hasOwner = backend->hasCurrentObject;
-		backend->timers[i].owner = backend->currentObject;
-		lua_pushinteger(lua, backend->timers[i].id);
-		return 1;
+		lua_pushnil(lua);
+		push_object_command_result(lua,PANGEA_SCRIPT_BAD_ARGUMENT,"Timer requires a callback and finite nonnegative delay; repeating intervals must be positive",false,(PangeaScriptObjectHandle){0});
+		return 2;
 	}
-	return luaL_error(lua, "script timer capacity exceeded");
+	int id = PangeaScriptTimers_Schedule(&backend->timers, lua, 2, backend->currentLevelTimeSeconds,
+		delaySeconds, repeating, backend->hasCurrentObject, backend->currentObject);
+	if (id) lua_pushinteger(lua, id); else lua_pushnil(lua);
+	push_object_command_result(lua,id ? PANGEA_SCRIPT_OK : PANGEA_SCRIPT_BUDGET_EXCEEDED,id ? "" : "Script timer capacity exceeded",false,(PangeaScriptObjectHandle){0});
+	return 2;
 }
 
 static int lua_time_after(lua_State* lua) { return schedule_timer(lua, false); }
@@ -2936,15 +3101,7 @@ static int lua_time_cancel(lua_State* lua)
 {
 	PangeaScriptBackend* backend = current_backend(lua);
 	int timerId = (int) luaL_checkinteger(lua, 1);
-	for (int i = 0; i < (int)(sizeof(backend->timers) / sizeof(backend->timers[0])); i++)
-	{
-		if (!backend->timers[i].active || backend->timers[i].id != timerId) continue;
-		luaL_unref(lua, LUA_REGISTRYINDEX, backend->timers[i].callbackReference);
-		backend->timers[i].active = false;
-		lua_pushboolean(lua, true);
-		return 1;
-	}
-	lua_pushboolean(lua, false);
+	lua_pushboolean(lua, PangeaScriptTimers_Cancel(&backend->timers, lua, timerId));
 	return 1;
 }
 
@@ -2952,9 +3109,7 @@ static int lua_time_is_active(lua_State* lua)
 {
 	PangeaScriptBackend* backend = current_backend(lua);
 	int timerId = (int) luaL_checkinteger(lua, 1);
-	for (int i = 0; i < (int)(sizeof(backend->timers) / sizeof(backend->timers[0])); i++)
-		if (backend->timers[i].active && backend->timers[i].id == timerId) { lua_pushboolean(lua, true); return 1; }
-	lua_pushboolean(lua, false);
+	lua_pushboolean(lua, PangeaScriptTimers_IsActive(&backend->timers, timerId));
 	return 1;
 }
 
@@ -2970,16 +3125,26 @@ static int lua_task_wait(lua_State* lua)
 static PangeaScriptStatus resume_task(PangeaScriptBackend* backend, int taskIndex, char* error, int errorCapacity)
 {
 	lua_State* thread = backend->tasks[taskIndex].thread;
+	DiagnosticScope diagnostic = begin_diagnostic_scope(backend, thread, 1, "task");
+	if (!admit_frame_instructions(backend, error, errorCapacity))
+	{
+		record_diagnostic_failure(backend, "budget-exceeded", error);
+		end_diagnostic_scope(backend, diagnostic);
+		return PANGEA_SCRIPT_BUDGET_EXCEEDED;
+	}
+	backend->lastHookExecuted = true;
 	int resultCount = 0;
-	int previousRunningTaskIndex = backend->runningTaskIndex;
-	backend->runningTaskIndex = taskIndex;
+	backend->tasks[taskIndex].running = true;
 	if (!backend->callbackDepth) backend->remainingInstructions=PANGEA_LUA_EVENT_BUDGET;
 	backend->callbackDepth++;
+	/* Retain the hook after yielding: scripts can directly resume saved threads. */
 	lua_sethook(thread, instruction_budget_hook, LUA_MASKCOUNT, 100);
 	int status = lua_resume(thread, backend->lua, 0, &resultCount);
-	lua_sethook(thread, NULL, 0, 0);
+	if (status != LUA_OK && status != LUA_YIELD)
+		record_diagnostic_failure(backend, status == LUA_ERRMEM || strstr(lua_tostring(thread, -1) ? lua_tostring(thread, -1) : "", "instruction budget") ? "budget-exceeded" : "callback-error", lua_tostring(thread, -1));
+	end_diagnostic_scope(backend, diagnostic);
 	backend->callbackDepth--;
-	backend->runningTaskIndex = previousRunningTaskIndex;
+	backend->tasks[taskIndex].running = false;
 	if (status == LUA_YIELD)
 	{
 		if (!backend->tasks[taskIndex].active)
@@ -3024,10 +3189,21 @@ static PangeaScriptStatus resume_task(PangeaScriptBackend* backend, int taskInde
 static int lua_task_start(lua_State* lua)
 {
 	PangeaScriptBackend* backend = current_backend(lua);
-	luaL_checktype(lua, 1, LUA_TFUNCTION);
+	if (!lua_isfunction(lua,1))
+	{
+		lua_pushnil(lua);
+		push_object_command_result(lua,PANGEA_SCRIPT_BAD_ARGUMENT,"Task requires a callback",false,(PangeaScriptObjectHandle){0});
+		return 2;
+	}
+	if (backend->nextTaskId==INT_MAX)
+	{
+		lua_pushnil(lua);
+		push_object_command_result(lua,PANGEA_SCRIPT_BUDGET_EXCEEDED,"Task identifier capacity exceeded",false,(PangeaScriptObjectHandle){0});
+		return 2;
+	}
 	for (int i = 0; i < (int)(sizeof(backend->tasks) / sizeof(backend->tasks[0])); i++)
 	{
-		if (backend->tasks[i].active) continue;
+		if (backend->tasks[i].active || backend->tasks[i].running) continue;
 		backend->nextTaskId++;
 		if (backend->nextTaskId <= 0) backend->nextTaskId = 1;
 		lua_State* thread = lua_newthread(lua);
@@ -3045,9 +3221,12 @@ static int lua_task_start(lua_State* lua)
 		if (taskStatus != PANGEA_SCRIPT_OK)
 			return luaL_error(lua, "%s", taskError[0] ? taskError : "task failed while starting");
 		lua_pushinteger(lua, backend->tasks[i].id);
-		return 1;
+		push_object_command_result(lua,PANGEA_SCRIPT_OK,"",false,(PangeaScriptObjectHandle){0});
+		return 2;
 	}
-	return luaL_error(lua, "script task capacity exceeded");
+	lua_pushnil(lua);
+	push_object_command_result(lua,PANGEA_SCRIPT_BUDGET_EXCEEDED,"Script task capacity exceeded",false,(PangeaScriptObjectHandle){0});
+	return 2;
 }
 
 static int lua_task_cancel(lua_State* lua)
@@ -3057,7 +3236,11 @@ static int lua_task_cancel(lua_State* lua)
 	for (int i = 0; i < (int)(sizeof(backend->tasks) / sizeof(backend->tasks[0])); i++)
 	{
 		if (!backend->tasks[i].active || backend->tasks[i].id != taskId) continue;
-		luaL_unref(lua, LUA_REGISTRYINDEX, backend->tasks[i].threadReference);
+		if (!backend->tasks[i].running)
+		{
+			luaL_unref(lua, LUA_REGISTRYINDEX, backend->tasks[i].threadReference);
+			backend->tasks[i].threadReference = LUA_NOREF;
+		}
 		backend->tasks[i].active = false;
 		lua_pushboolean(lua, true);
 		return 1;
@@ -3079,27 +3262,32 @@ static int lua_task_is_active(lua_State* lua)
 static int subscribe_event(lua_State* lua, bool once)
 {
 	PangeaScriptBackend* backend = current_backend(lua);
-	const char* eventName = luaL_checkstring(lua, 1);
-	luaL_checktype(lua, 2, LUA_TFUNCTION);
-	if (!eventName[0] || strlen(eventName) >= sizeof(backend->subscriptions[0].eventName))
-		return luaL_error(lua, "event name must contain 1-63 bytes");
-	for (int i = 0; i < (int)(sizeof(backend->subscriptions) / sizeof(backend->subscriptions[0])); i++)
+	size_t length=0;
+	const char* eventName = lua_type(lua,1)==LUA_TSTRING ? lua_tolstring(lua,1,&length) : NULL;
+	if (!eventName || !length || length>=64 || strlen(eventName)!=length || !lua_isfunction(lua,2))
 	{
-		if (backend->subscriptions[i].active) continue;
-		backend->nextSubscriptionId++;
-		if (backend->nextSubscriptionId <= 0) backend->nextSubscriptionId = 1;
-		backend->subscriptions[i].active = true;
-		backend->subscriptions[i].id = backend->nextSubscriptionId;
-		backend->subscriptions[i].once = once;
-		backend->subscriptions[i].hasOwner = backend->hasCurrentObject;
-		backend->subscriptions[i].owner = backend->currentObject;
-		snprintf(backend->subscriptions[i].eventName, sizeof(backend->subscriptions[i].eventName), "%s", eventName);
-		lua_pushvalue(lua, 2);
-		backend->subscriptions[i].callbackReference = luaL_ref(lua, LUA_REGISTRYINDEX);
-		lua_pushinteger(lua, backend->subscriptions[i].id);
-		return 1;
+		lua_pushnil(lua);
+		push_object_command_result(lua,PANGEA_SCRIPT_BAD_ARGUMENT,"Subscription requires a 1-63 byte event name and callback",false,(PangeaScriptObjectHandle){0});
+		return 2;
 	}
-	return luaL_error(lua, "script event subscription capacity exceeded");
+	int id = PangeaScriptEvents_Subscribe(&backend->events, lua, eventName, 2,
+		once, backend->hasCurrentObject, backend->currentObject);
+	if (id) lua_pushinteger(lua, id); else lua_pushnil(lua);
+	push_object_command_result(lua,id ? PANGEA_SCRIPT_OK : PANGEA_SCRIPT_BUDGET_EXCEEDED,id ? "" : "Script event subscription capacity exceeded",false,(PangeaScriptObjectHandle){0});
+	return 2;
+}
+
+static int lua_events_is_active(lua_State* lua)
+{
+	lua_Integer value=lua_isinteger(lua,1) ? lua_tointeger(lua,1) : 0;
+	int id=value>0 && value<=INT_MAX ? (int)value : 0;
+	for (int i=0;i<PANGEA_SCRIPT_EVENT_CAPACITY;i++)
+	{
+		const PangeaScriptSubscription* entry=PangeaScriptEvents_Get(&current_backend(lua)->events,i);
+		if (entry->active && entry->id==id) { lua_pushboolean(lua,true); return 1; }
+	}
+	lua_pushboolean(lua,false);
+	return 1;
 }
 
 static int lua_events_on(lua_State* lua) { return subscribe_event(lua, false); }
@@ -3109,17 +3297,32 @@ static int lua_events_once(lua_State* lua) { return subscribe_event(lua, true); 
 static int lua_events_off(lua_State* lua)
 {
 	PangeaScriptBackend* backend = current_backend(lua);
-	int subscriptionId = (int) luaL_checkinteger(lua, 1);
-	for (int i = 0; i < (int)(sizeof(backend->subscriptions) / sizeof(backend->subscriptions[0])); i++)
-	{
-		if (!backend->subscriptions[i].active || backend->subscriptions[i].id != subscriptionId) continue;
-		luaL_unref(lua, LUA_REGISTRYINDEX, backend->subscriptions[i].callbackReference);
-		backend->subscriptions[i].active = false;
-		lua_pushboolean(lua, true);
-		return 1;
-	}
-	lua_pushboolean(lua, false);
+	lua_Integer value=lua_isinteger(lua,1) ? lua_tointeger(lua,1) : 0;
+	int subscriptionId=value>0 && value<=INT_MAX ? (int)value : 0;
+	lua_pushboolean(lua, PangeaScriptEvents_Cancel(&backend->events, lua, subscriptionId));
 	return 1;
+}
+
+typedef struct ScriptEventExecution
+{
+	PangeaScriptBackend* backend;
+	lua_State* lua;
+} ScriptEventExecution;
+
+static PangeaScriptStatus dispatch_event(void* context, const char* eventName,
+	bool hasOwner, PangeaScriptObjectHandle owner, char* error, int errorCapacity)
+{
+	ScriptEventExecution* execution = context;
+	PangeaScriptBackend* backend = execution->backend;
+	bool previousHasObject = backend->hasCurrentObject;
+	PangeaScriptObjectHandle previousObject = backend->currentObject;
+	backend->hasCurrentObject = hasOwner;
+	backend->currentObject = owner;
+	snprintf(backend->pendingCallback, sizeof(backend->pendingCallback), "event:%s", eventName);
+	PangeaScriptStatus status = protected_call(execution->lua, 1, 0, PANGEA_LUA_EVENT_BUDGET, error, errorCapacity);
+	backend->hasCurrentObject = previousHasObject;
+	backend->currentObject = previousObject;
+	return status;
 }
 
 static int lua_events_emit(lua_State* lua)
@@ -3127,31 +3330,12 @@ static int lua_events_emit(lua_State* lua)
 	PangeaScriptBackend* backend = current_backend(lua);
 	int argumentCount=lua_gettop(lua);
 	const char* eventName = luaL_checkstring(lua, 1);
-	int lastSubscriptionId = backend->nextSubscriptionId;
 	int delivered = 0;
-	for (int i = 0; i < (int)(sizeof(backend->subscriptions) / sizeof(backend->subscriptions[0])); i++)
-	{
-		if (!backend->subscriptions[i].active || backend->subscriptions[i].id > lastSubscriptionId || strcmp(backend->subscriptions[i].eventName, eventName) != 0) continue;
-		int callbackReference = backend->subscriptions[i].callbackReference;
-		bool once = backend->subscriptions[i].once;
-		lua_rawgeti(lua, LUA_REGISTRYINDEX, callbackReference);
-		if (once)
-		{
-			luaL_unref(lua, LUA_REGISTRYINDEX, callbackReference);
-			backend->subscriptions[i].active = false;
-		}
-		if (argumentCount >= 2) lua_pushvalue(lua, 2); else lua_pushnil(lua);
-		char eventError[512] = {0};
-		bool previousHasObject = backend->hasCurrentObject;
-		PangeaScriptObjectHandle previousObject = backend->currentObject;
-		backend->hasCurrentObject = backend->subscriptions[i].hasOwner;
-		backend->currentObject = backend->subscriptions[i].owner;
-		PangeaScriptStatus status = protected_call(lua, 1, 0, PANGEA_LUA_EVENT_BUDGET, eventError, sizeof(eventError));
-		backend->hasCurrentObject = previousHasObject;
-		backend->currentObject = previousObject;
-		if (status != PANGEA_SCRIPT_OK) return luaL_error(lua, "%s", eventError);
-		delivered++;
-	}
+	char eventError[512] = {0};
+	ScriptEventExecution execution = {.backend = backend, .lua = lua};
+	PangeaScriptStatus status = PangeaScriptEvents_Emit(&backend->events, lua, eventName,
+		argumentCount >= 2 ? 2 : 0, dispatch_event, &execution, &delivered, eventError, sizeof(eventError));
+	if (status != PANGEA_SCRIPT_OK) return luaL_error(lua, "%s", eventError);
 	lua_pushinteger(lua, delivered);
 	return 1;
 }
@@ -3237,28 +3421,29 @@ static int lua_capabilities(lua_State* lua)
 	lua_pushinteger(lua, PANGEA_LUA_LOAD_BUDGET); lua_setfield(lua, -2, "loadInstructionBudget");
 	lua_pushinteger(lua, PANGEA_LUA_EVENT_BUDGET); lua_setfield(lua, -2, "eventInstructionBudget");
 	lua_pushinteger(lua, PANGEA_LUA_FRAME_BUDGET); lua_setfield(lua, -2, "frameInstructionBudget");
-	lua_pushinteger(lua, (lua_Integer)(sizeof(backend->timers) / sizeof(backend->timers[0]))); lua_setfield(lua, -2, "timerLimit");
+	lua_pushinteger(lua, PANGEA_LUA_AGGREGATE_FRAME_BUDGET); lua_setfield(lua, -2, "aggregateFrameInstructionBudget");
+	lua_pushinteger(lua, PANGEA_SCRIPT_TIMER_CAPACITY); lua_setfield(lua, -2, "timerLimit");
 	lua_pushinteger(lua, (lua_Integer)(sizeof(backend->tasks) / sizeof(backend->tasks[0]))); lua_setfield(lua, -2, "taskLimit");
-	lua_pushinteger(lua, (lua_Integer)(sizeof(backend->subscriptions) / sizeof(backend->subscriptions[0]))); lua_setfield(lua, -2, "subscriptionLimit");
+	lua_pushinteger(lua, PANGEA_SCRIPT_EVENT_CAPACITY); lua_setfield(lua, -2, "subscriptionLimit");
 	return 1;
 }
 
 static int lua_diagnostics(lua_State* lua)
 {
 	PangeaScriptBackend* backend = current_backend(lua);
-	int activeTimers = 0;
+	int activeTimers = PangeaScriptTimers_Count(&backend->timers);
 	int activeTasks = 0;
-	int activeSubscriptions = 0;
+	int activeSubscriptions = PangeaScriptEvents_Count(&backend->events);
 	int activePersistentEntries = 0;
-	for (int i = 0; i < (int)(sizeof(backend->timers) / sizeof(backend->timers[0])); i++)
-		if (backend->timers[i].active) activeTimers++;
 	for (int i = 0; i < (int)(sizeof(backend->tasks) / sizeof(backend->tasks[0])); i++)
 		if (backend->tasks[i].active) activeTasks++;
-	for (int i = 0; i < (int)(sizeof(backend->subscriptions) / sizeof(backend->subscriptions[0])); i++)
-		if (backend->subscriptions[i].active) activeSubscriptions++;
 	for (int i = 0; i < PANGEA_LUA_PERSISTENCE_MAX_ENTRIES; i++)
 		if (backend->persistence[i].active) activePersistentEntries++;
-	lua_createtable(lua, 0, 15);
+	lua_createtable(lua, 0, 17);
+	PangeaScriptStatusInfo statusInfo;
+	PangeaScript_GetStatusInfo(&statusInfo);
+	lua_pushinteger(lua, statusInfo.commandRejections); lua_setfield(lua, -2, "commandRejections");
+	lua_pushinteger(lua, statusInfo.callbackFailures); lua_setfield(lua, -2, "callbackFailures");
 	lua_pushinteger(lua, (lua_Integer) backend->allocatedBytes); lua_setfield(lua, -2, "memoryUsedBytes");
 	lua_pushinteger(lua, (lua_Integer) backend->memoryLimitBytes); lua_setfield(lua, -2, "memoryLimitBytes");
 	lua_pushinteger(lua, activeTimers); lua_setfield(lua, -2, "activeTimers");
@@ -3378,6 +3563,10 @@ static void push_supported_hooks(lua_State* lua, const char* gameId)
 	}
 }
 
+#include "pangea_script_object_services_lua.inc"
+#include "pangea_spatial_lua.inc"
+#include "pangea_encounter_services_lua.inc"
+
 static void install_pangea(PangeaScriptBackend* backend)
 {
 	lua_State* lua = backend->lua;
@@ -3405,7 +3594,7 @@ static void install_pangea(PangeaScriptBackend* backend)
 	lua_createtable(lua, 0, 2); set_function(lua, "setting", lua_level_setting); set_backend_function(lua, "current", lua_level_current, backend); lua_setfield(lua, -2, "level");
 	lua_createtable(lua, 0, 7); set_backend_function(lua, "frame", lua_time_frame, backend); set_backend_function(lua, "delta", lua_time_delta, backend); set_backend_function(lua, "level", lua_time_level, backend); set_backend_function(lua, "after", lua_time_after, backend); set_backend_function(lua, "every", lua_time_every, backend); set_backend_function(lua, "cancel", lua_time_cancel, backend); set_backend_function(lua, "isActive", lua_time_is_active, backend); lua_setfield(lua, -2, "time");
 	lua_createtable(lua, 0, 4); set_backend_function(lua, "start", lua_task_start, backend); set_function(lua, "wait", lua_task_wait); set_backend_function(lua, "cancel", lua_task_cancel, backend); set_backend_function(lua, "isActive", lua_task_is_active, backend); lua_setfield(lua, -2, "task");
-	lua_createtable(lua, 0, 4); set_backend_function(lua, "on", lua_events_on, backend); set_backend_function(lua, "once", lua_events_once, backend); set_backend_function(lua, "off", lua_events_off, backend); set_backend_function(lua, "emit", lua_events_emit, backend); lua_setfield(lua, -2, "events");
+	lua_createtable(lua, 0, 5); set_backend_function(lua, "on", lua_events_on, backend); set_backend_function(lua, "once", lua_events_once, backend); set_backend_function(lua, "off", lua_events_off, backend); set_backend_function(lua, "isActive", lua_events_is_active, backend); set_backend_function(lua, "emit", lua_events_emit, backend); lua_setfield(lua, -2, "events");
 	lua_createtable(lua, 0, 3); set_backend_function(lua, "number", lua_random_number, backend); set_backend_function(lua, "integer", lua_random_integer, backend); set_backend_function(lua, "seed", lua_random_seed, backend); lua_setfield(lua, -2, "random");
 	lua_createtable(lua, 0, 3); set_backend_function(lua, "get", lua_persistence_get, backend); set_backend_function(lua, "set", lua_persistence_set, backend); set_backend_function(lua, "delete", lua_persistence_delete, backend); lua_setfield(lua, -2, "persistence");
 	lua_createtable(lua, 0, 28); set_backend_function(lua, "count", lua_player_count, backend); set_backend_function(lua, "get", lua_player_get, backend); set_backend_function(lua, "raceResults", lua_player_race_results, backend); set_backend_function(lua, "objectiveResults", lua_player_objective_results, backend); set_backend_function(lua, "checkpointResults", lua_player_checkpoint_results, backend); set_backend_function(lua, "setHealth", lua_player_set_health, backend); set_backend_function(lua, "setHealthResult", lua_player_set_health_result, backend); set_backend_function(lua, "setLives", lua_player_set_lives, backend); set_backend_function(lua, "setLivesResult", lua_player_set_lives_result, backend); set_backend_function(lua, "setScore", lua_player_set_score, backend); set_backend_function(lua, "setScoreResult", lua_player_set_score_result, backend); set_backend_function(lua, "setWeaponQuantity", lua_player_set_weapon_quantity, backend); set_backend_function(lua, "setWeaponQuantityResult", lua_player_set_weapon_quantity_result, backend); set_backend_function(lua, "setKey", lua_player_set_key, backend); set_backend_function(lua, "setKeyResult", lua_player_set_key_result, backend); set_backend_function(lua, "setCloverCount", lua_player_set_clover_count, backend); set_backend_function(lua, "setCloverCountResult", lua_player_set_clover_count_result, backend); set_backend_function(lua, "setShieldActive", lua_player_set_shield_active, backend); set_backend_function(lua, "setShieldActiveResult", lua_player_set_shield_active_result, backend); set_backend_function(lua, "heal", lua_player_heal, backend); set_backend_function(lua, "healResult", lua_player_heal_result, backend); set_backend_function(lua, "setInvulnerable", lua_player_set_invulnerable, backend); set_backend_function(lua, "setInvulnerableResult", lua_player_set_invulnerable_result, backend); set_backend_function(lua, "setPosition", lua_player_set_position, backend); set_backend_function(lua, "setPositionResult", lua_player_set_position_result, backend); set_backend_function(lua, "setVelocity", lua_player_set_velocity, backend); set_backend_function(lua, "setVelocityResult", lua_player_set_velocity_result, backend); set_backend_function(lua, "setForm", lua_player_set_form, backend); lua_setfield(lua, -2, "player");
@@ -3417,8 +3606,21 @@ static void install_pangea(PangeaScriptBackend* backend)
 	lua_getfield(lua,-1,"level"); set_function(lua,"complete",lua_level_complete); lua_setfield(lua,-2,"level");
 	lua_getfield(lua,-1,"level"); set_function(lua,"rulesControlled",lua_level_rules_controlled); set_function(lua,"setRulesControlled",lua_level_set_rules_controlled); lua_setfield(lua,-2,"level");
 	install_player_operations(lua);
+	install_object_services(lua);
+	lua_createtable(lua, 0, 2); set_function(lua, "findGround", lua_spatial_find_ground); set_function(lua, "crossing", lua_spatial_crossing); lua_setfield(lua, -2, "spatial");
+	lua_createtable(lua, 0, 2); set_backend_function(lua, "apply", lua_combat_apply, backend); set_backend_function(lua, "attacks", lua_combat_attacks, backend); lua_setfield(lua, -2, "combat");
+	lua_getfield(lua, -1, "spawn"); set_function(lua, "catalog", lua_spawn_catalog); set_backend_function(lua, "canSpawn", lua_spawn_can_spawn, backend); lua_setfield(lua, -2, "spawn");
+	lua_getfield(lua, -1, "level"); set_function(lua, "state", lua_level_state); set_backend_function(lua, "captureCheckpoint", lua_level_capture_checkpoint, backend); set_backend_function(lua, "restoreCheckpoint", lua_level_restore_checkpoint, backend); lua_setfield(lua, -2, "level");
+	lua_getfield(lua, -1, "player"); set_backend_function(lua, "list", lua_player_list, backend); lua_setfield(lua, -2, "player");
+	lua_createtable(lua, 0, 1); set_backend_function(lua, "create", lua_resource_create, backend); lua_setfield(lua, -2, "resources");
+	lua_getglobal(lua, "package"); lua_getfield(lua, -1, "preload");
+	set_backend_function(lua, "pangea.resources", lua_resource_library, backend); lua_pop(lua, 2);
+	lua_getfield(lua, -1, "object"); set_function(lua, "setOpacity", lua_object_set_opacity); set_function(lua, "setOpacityResult", lua_object_set_opacity_result); lua_setfield(lua, -2, "object");
 	lua_pushvalue(lua, -1); lua_setglobal(lua, "pangea");
 	lua_getglobal(lua, "package"); lua_getfield(lua, -1, "preload"); lua_pushvalue(lua, -3); lua_pushcclosure(lua, load_pangea_module, 1); lua_setfield(lua, -2, "pangea"); lua_pop(lua, 3);
+	lua_pushlightuserdata(lua, backend); lua_pushcclosure(lua, lua_resource_library, 1); lua_call(lua, 0, 1);
+	lua_getglobal(lua, "pangea"); lua_pushvalue(lua, -2); lua_setfield(lua, -2, "resources"); lua_pop(lua, 1);
+	lua_getglobal(lua, "package"); lua_getfield(lua, -1, "loaded"); lua_pushvalue(lua, -3); lua_setfield(lua, -2, "pangea.resources"); lua_pop(lua, 3);
 }
 
 static int sandbox_setmetatable(lua_State* lua)
@@ -3439,8 +3641,162 @@ static int sandbox_setmetatable(lua_State* lua)
 	return lua_gettop(lua);
 }
 
+static void propagate_instruction_exhaustion(lua_State* lua)
+{
+	PangeaScriptBackend* backend = *(PangeaScriptBackend**)lua_getextraspace(lua);
+	if (backend->hasFrameBudget && backend->remainingFrameInstructions <= 0)
+		luaL_error(lua, "script aggregate frame instruction budget exceeded");
+	if (backend->remainingInstructions <= 0)
+		luaL_error(lua, "script instruction budget exceeded");
+}
+
+static int finish_sandbox_protected_call(lua_State* lua, int status, lua_KContext context)
+{
+	(void)status; (void)context;
+	propagate_instruction_exhaustion(lua);
+	return lua_gettop(lua);
+}
+
+static int sandbox_protected_call(lua_State* lua)
+{
+	propagate_instruction_exhaustion(lua);
+	int arguments = lua_gettop(lua);
+	lua_pushvalue(lua, lua_upvalueindex(1));
+	lua_insert(lua, 1);
+	lua_callk(lua, arguments, LUA_MULTRET, 0, finish_sandbox_protected_call);
+	return finish_sandbox_protected_call(lua, LUA_OK, 0);
+}
+
+static int sandbox_xpcall(lua_State* lua)
+{
+	luaL_checktype(lua, 2, LUA_TFUNCTION);
+	/* Quota errors must escape before an arbitrary error handler can consume them. */
+	lua_pushvalue(lua, 2);
+	lua_pushcclosure(lua, sandbox_protected_call, 1);
+	lua_replace(lua, 2);
+	return sandbox_protected_call(lua);
+}
+
+static int sandbox_coroutine_resume(lua_State* lua)
+{
+	propagate_instruction_exhaustion(lua);
+	luaL_checktype(lua, 1, LUA_TTHREAD);
+	lua_State* thread = lua_tothread(lua, 1);
+	PangeaScriptBackend* backend = *(PangeaScriptBackend**)lua_getextraspace(lua);
+	int taskIndex = -1;
+	bool previousHasObject = backend->hasCurrentObject;
+	PangeaScriptObjectHandle previousObject = backend->currentObject;
+	for (int i = 0; i < (int)(sizeof(backend->tasks) / sizeof(backend->tasks[0])); i++)
+	{
+		if (!backend->tasks[i].active || backend->tasks[i].running || backend->tasks[i].thread != thread) continue;
+		taskIndex = i;
+		backend->tasks[i].running = true;
+		backend->hasCurrentObject = backend->tasks[i].hasOwner;
+		backend->currentObject = backend->tasks[i].owner;
+		break;
+	}
+	if (lua_gethook(thread) != instruction_budget_hook)
+		lua_sethook(thread, instruction_budget_hook, LUA_MASKCOUNT, 100);
+	DiagnosticScope diagnostic = begin_diagnostic_scope(backend, thread, 0, taskIndex >= 0 ? "task" : "coroutine.resume");
+	int arguments = lua_gettop(lua);
+	lua_pushvalue(lua, lua_upvalueindex(1));
+	lua_insert(lua, 1);
+	/* coroutine.resume returns yielded values; it never yields the caller. */
+	int status = lua_pcall(lua, arguments, LUA_MULTRET, 0);
+	if (status != LUA_OK || (lua_gettop(lua) >= 2 && !lua_toboolean(lua, 1)))
+		record_diagnostic_failure(backend, backend->remainingInstructions <= 0 || (backend->hasFrameBudget && backend->remainingFrameInstructions <= 0) ? "budget-exceeded" : "callback-error", lua_tostring(lua, -1));
+	end_diagnostic_scope(backend, diagnostic);
+	backend->hasCurrentObject = previousHasObject;
+	backend->currentObject = previousObject;
+	if (taskIndex >= 0)
+	{
+		backend->tasks[taskIndex].running = false;
+		if (status == LUA_OK && backend->tasks[taskIndex].active && lua_status(thread) == LUA_YIELD)
+		{
+			bool validDelay = lua_gettop(lua) == 2 && lua_isnumber(lua, 2) &&
+				isfinite((double)lua_tonumber(lua, 2)) && lua_tonumber(lua, 2) >= 0;
+			if (validDelay)
+				backend->tasks[taskIndex].dueTimeSeconds = backend->currentLevelTimeSeconds + (float)lua_tonumber(lua, 2);
+			else
+			{
+				backend->tasks[taskIndex].active = false;
+				lua_settop(lua, 0);
+				lua_pushboolean(lua, false);
+				lua_pushliteral(lua, "pangea.task.wait must yield one finite, non-negative delay");
+			}
+		}
+		if (!backend->tasks[taskIndex].active || lua_status(thread) != LUA_YIELD)
+		{
+			luaL_unref(lua, LUA_REGISTRYINDEX, backend->tasks[taskIndex].threadReference);
+			backend->tasks[taskIndex].threadReference = LUA_NOREF;
+			backend->tasks[taskIndex].active = false;
+		}
+	}
+	propagate_instruction_exhaustion(lua);
+	if (status != LUA_OK) return lua_error(lua);
+	return lua_gettop(lua);
+}
+
+static int sandbox_coroutine_close(lua_State* lua)
+{
+	propagate_instruction_exhaustion(lua);
+	luaL_checktype(lua, 1, LUA_TTHREAD);
+	lua_State* thread = lua_tothread(lua, 1);
+	PangeaScriptBackend* backend = *(PangeaScriptBackend**)lua_getextraspace(lua);
+	int taskIndex = -1;
+	bool previousHasObject = backend->hasCurrentObject;
+	PangeaScriptObjectHandle previousObject = backend->currentObject;
+	for (int i = 0; i < (int)(sizeof(backend->tasks) / sizeof(backend->tasks[0])); i++)
+	{
+		if (!backend->tasks[i].active || backend->tasks[i].running || backend->tasks[i].thread != thread) continue;
+		taskIndex = i;
+		backend->tasks[i].running = true;
+		backend->hasCurrentObject = backend->tasks[i].hasOwner;
+		backend->currentObject = backend->tasks[i].owner;
+		break;
+	}
+	if (lua_gethook(thread) != instruction_budget_hook)
+		lua_sethook(thread, instruction_budget_hook, LUA_MASKCOUNT, 100);
+	DiagnosticScope diagnostic = begin_diagnostic_scope(backend, thread, 0, "task.close");
+	int arguments = lua_gettop(lua);
+	lua_pushvalue(lua, lua_upvalueindex(1));
+	lua_insert(lua, 1);
+	int status = lua_pcall(lua, arguments, LUA_MULTRET, 0);
+	if (status != LUA_OK || (lua_gettop(lua) >= 2 && !lua_toboolean(lua, 1)))
+		record_diagnostic_failure(backend, backend->remainingInstructions <= 0 || (backend->hasFrameBudget && backend->remainingFrameInstructions <= 0) ? "budget-exceeded" : "callback-error", lua_tostring(lua, -1));
+	end_diagnostic_scope(backend, diagnostic);
+	backend->hasCurrentObject = previousHasObject;
+	backend->currentObject = previousObject;
+	if (taskIndex >= 0)
+	{
+		backend->tasks[taskIndex].running = false;
+		backend->tasks[taskIndex].active = false;
+		luaL_unref(lua, LUA_REGISTRYINDEX, backend->tasks[taskIndex].threadReference);
+		backend->tasks[taskIndex].threadReference = LUA_NOREF;
+	}
+	propagate_instruction_exhaustion(lua);
+	if (status != LUA_OK) return lua_error(lua);
+	return lua_gettop(lua);
+}
+
+static void wrap_sandbox_protected_call(lua_State* lua, int table, const char* name, lua_CFunction wrapper)
+{
+	int index = lua_absindex(lua, table);
+	lua_getfield(lua, index, name);
+	lua_pushcclosure(lua, wrapper, 1);
+	lua_setfield(lua, index, name);
+}
+
 static void sandbox_lua(lua_State* lua)
 {
+	lua_pushglobaltable(lua);
+	wrap_sandbox_protected_call(lua, -1, "pcall", sandbox_protected_call);
+	wrap_sandbox_protected_call(lua, -1, "xpcall", sandbox_xpcall);
+	lua_pop(lua, 1);
+	lua_getglobal(lua, "coroutine");
+	wrap_sandbox_protected_call(lua, -1, "resume", sandbox_coroutine_resume);
+	wrap_sandbox_protected_call(lua, -1, "close", sandbox_coroutine_close);
+	lua_pop(lua, 1);
 	lua_getglobal(lua, "setmetatable");
 	lua_pushcclosure(lua, sandbox_setmetatable, 1);
 	lua_setglobal(lua, "setmetatable");
@@ -3474,9 +3830,9 @@ static int reject_staged_mutation(lua_State* lua)
 
 static bool native_mutation(const char* module, const char* name)
 {
-	if (!strcmp(module, "spawn")) return true;
+	if (!strcmp(module, "spawn")) return strcmp(name,"catalog") && strcmp(name,"canSpawn");
 	if (!strcmp(module, "object"))
-		return !strncmp(name, "set", 3) || !strncmp(name, "delete", 6) || !strcmp(name, "damage") || !strcmp(name, "restoreCheckpoint") || !strcmp(name, "attach") || !strcmp(name, "detach") || !strcmp(name, "moveKinematic");
+		return !strncmp(name, "set", 3) || !strncmp(name, "delete", 6) || !strcmp(name, "acquireControl") || !strcmp(name, "releaseControl") || !strcmp(name, "releaseOwnership") || !strcmp(name, "damage") || !strcmp(name, "restoreCheckpoint") || !strcmp(name, "attach") || !strcmp(name, "detach") || !strcmp(name, "moveKinematic");
 	if (!strcmp(module, "player"))
 	{
 		if (!strncmp(name, "set", 3) || !strncmp(name, "heal", 4) || !strcmp(name, "relations")) return true;
@@ -3484,7 +3840,8 @@ static bool native_mutation(const char* module, const char* name)
 			if (!strcmp(name, PangeaScript_GetOperationName((PangeaScriptPlayerOperation)i))) return true;
 		return false;
 	}
-	if (!strcmp(module, "level")) return !strcmp(name, "complete") || !strcmp(name, "setRulesControlled");
+	if (!strcmp(module, "level")) return !strcmp(name, "complete") || !strcmp(name, "setRulesControlled") || !strcmp(name,"restoreCheckpoint");
+	if (!strcmp(module, "combat")) return !strcmp(name,"apply");
 	if (!strcmp(module, "world")) return !strcmp(name, "overlapBox") || !strcmp(name, "raycast") || !strcmp(name, "sweepBox");
 	if (!strcmp(module, "persistence")) return !strcmp(name, "set") || !strcmp(name, "delete");
 	return !strcmp(module, "ui") || !strcmp(module, "dialogue") || !strcmp(module, "audio") || !strcmp(module, "effects");
@@ -3493,7 +3850,7 @@ static bool native_mutation(const char* module, const char* name)
 static void guard_native_mutations(lua_State* lua)
 {
 	lua_getglobal(lua, "pangea");
-	const char* modules[] = {"spawn", "object", "player", "level", "world", "persistence", "ui", "dialogue", "audio", "effects"};
+	const char* modules[] = {"spawn", "object", "player", "level", "world", "persistence", "ui", "dialogue", "audio", "effects", "combat"};
 	for (size_t i = 0; i < sizeof(modules) / sizeof(modules[0]); i++)
 	{
 		lua_getfield(lua, -1, modules[i]);
@@ -3528,6 +3885,7 @@ static int initialize_lua(lua_State* lua)
 static void close_lua(PangeaScriptBackend* backend)
 {
 	if (!backend->lua) return;
+	PangeaScriptBackend_ClearResourceGroups(backend, (PangeaScriptObjectHandle){0}, "runtime-unload");
 	backend->stagingNativeGuard = true;
 	backend->remainingInstructions = PANGEA_LUA_EVENT_BUDGET;
 	backend->callbackDepth = 1;
@@ -3550,15 +3908,20 @@ static bool reset_lua(PangeaScriptBackend* backend)
 	backend->currentLevelTimeSeconds = 0.0f;
 	backend->hasCurrentObject = false;
 	backend->currentObject = (PangeaScriptObjectHandle){0};
-	backend->runningTaskIndex = -1;
 	backend->callbackDepth=0;
-	backend->nextTimerId = 0;
+	backend->hasFrameBudget = false;
+	backend->remainingFrameInstructions = 0;
+	backend->hasActiveLocation = false;
+	backend->activeUsageIndex = -1;
+	snprintf(backend->pendingCallback, sizeof(backend->pendingCallback), "%s", "module");
+	memset(&backend->frameDiagnostics, 0, sizeof(backend->frameDiagnostics));
+	backend->frameDiagnostics.level = -1;
+	backend->hasPreviousFrameDiagnostics = false;
 	backend->nextTaskId = 0;
-	backend->nextSubscriptionId = 0;
 	backend->persistentBytes = 0;
-	memset(backend->timers, 0, sizeof(backend->timers));
+	memset(&backend->timers, 0, sizeof(backend->timers));
 	memset(backend->tasks, 0, sizeof(backend->tasks));
-	memset(backend->subscriptions, 0, sizeof(backend->subscriptions));
+	memset(&backend->events, 0, sizeof(backend->events));
 	memset(backend->persistence, 0, sizeof(backend->persistence));
 	memset(backend->objectiveResults, 0, sizeof(backend->objectiveResults));
 	memset(backend->checkpointResults, 0, sizeof(backend->checkpointResults));
@@ -3581,6 +3944,7 @@ static bool reset_lua(PangeaScriptBackend* backend)
 
 static bool push_hook(PangeaScriptBackend* backend, const char* name)
 {
+	snprintf(backend->pendingCallback, sizeof(backend->pendingCallback), "%s", name);
 	lua_rawgeti(backend->lua, LUA_REGISTRYINDEX, backend->entryReference);
 	if (!lua_istable(backend->lua,-1)) { lua_pop(backend->lua,1); return false; }
 	lua_pushstring(backend->lua,name);
@@ -3592,12 +3956,7 @@ static bool push_hook(PangeaScriptBackend* backend, const char* name)
 
 static void clear_timers(PangeaScriptBackend* backend)
 {
-	for (int i = 0; i < (int)(sizeof(backend->timers) / sizeof(backend->timers[0])); i++)
-	{
-		if (backend->timers[i].active)
-			luaL_unref(backend->lua, LUA_REGISTRYINDEX, backend->timers[i].callbackReference);
-		backend->timers[i].active = false;
-	}
+	PangeaScriptTimers_Clear(&backend->timers, backend->lua);
 }
 
 static void clear_tasks(PangeaScriptBackend* backend)
@@ -3675,6 +4034,8 @@ PangeaScriptBackend* PangeaScriptBackend_Create(const PangeaScriptGameInfo* game
 {
 	if (!gameInfo) return NULL;
 	PangeaScriptBackend* backend = calloc(1, sizeof(*backend)); if (!backend) return NULL;
+	backend->frameDiagnostics.level = -1;
+	backend->activeUsageIndex = -1;
 	backend->gameInfo = *gameInfo;
 	if (!reset_lua(backend))
 	{
@@ -3749,6 +4110,16 @@ static PangeaScriptStatus load_transaction(PangeaScriptBackend* backend, const c
 		return request.status != PANGEA_SCRIPT_OK ? request.status : status;
 	}
 	backend->stagingNativeGuard = false;
+	if (guardNative)
+	{
+		backend->hasFrameBudget = snapshots[0].hasFrameBudget;
+		backend->budgetLevelNum = snapshots[0].budgetLevelNum;
+		backend->budgetFrameNum = snapshots[0].budgetFrameNum;
+		backend->remainingFrameInstructions = snapshots[0].remainingFrameInstructions;
+		backend->frameDiagnostics = snapshots[0].frameDiagnostics;
+		backend->previousFrameDiagnostics = snapshots[0].previousFrameDiagnostics;
+		backend->hasPreviousFrameDiagnostics = snapshots[0].hasPreviousFrameDiagnostics;
+	}
 	snapshots[1] = *backend;
 	*backend = snapshots[0];
 	backend->stagingNativeGuard = guardNative;
@@ -3762,6 +4133,56 @@ static PangeaScriptStatus load_transaction(PangeaScriptBackend* backend, const c
 		PangeaScript_ResetCommandTrace();
 	}
 	return PANGEA_SCRIPT_OK;
+}
+
+PangeaScriptStatus PangeaScriptBackend_Stage(const PangeaScriptBackend* backend, const char* source, PangeaScriptBackend** candidate, char* error, int errorCapacity)
+{
+	if (!backend || !source || !candidate) return PANGEA_SCRIPT_BAD_ARGUMENT;
+	*candidate = PangeaScriptBackend_Create(&backend->gameInfo);
+	if (!*candidate)
+	{
+		copy_error(error, errorCapacity, "Unable to allocate the staged Lua state");
+		return PANGEA_SCRIPT_RUNTIME_ERROR;
+	}
+	(*candidate)->stagingNativeGuard = true;
+	LuaLoadRequest request = {.source = source, .status = PANGEA_SCRIPT_OK};
+	lua_pushcfunction((*candidate)->lua, load_candidate);
+	lua_pushlightuserdata((*candidate)->lua, &request);
+	PangeaScriptStatus status = protected_call((*candidate)->lua, 1, 0, PANGEA_LUA_LOAD_BUDGET, error, errorCapacity);
+	if (status == PANGEA_SCRIPT_OK)
+	{
+		(*candidate)->hasFrameBudget = backend->hasFrameBudget;
+		(*candidate)->budgetLevelNum = backend->budgetLevelNum;
+		(*candidate)->budgetFrameNum = backend->budgetFrameNum;
+		(*candidate)->remainingFrameInstructions = backend->remainingFrameInstructions;
+		(*candidate)->frameDiagnostics = backend->frameDiagnostics;
+		(*candidate)->previousFrameDiagnostics = backend->previousFrameDiagnostics;
+		(*candidate)->hasPreviousFrameDiagnostics = backend->hasPreviousFrameDiagnostics;
+		return PANGEA_SCRIPT_OK;
+	}
+	PangeaScriptBackend_Destroy(*candidate);
+	*candidate = NULL;
+	return request.status != PANGEA_SCRIPT_OK ? request.status : status;
+}
+
+void PangeaScriptBackend_Activate(PangeaScriptBackend* backend, const PangeaScriptBackend* previous)
+{
+	if (!backend) return;
+	if (previous)
+	{
+		/* Retirement callbacks run after staging and spend the committed frame allowance. */
+		backend->hasFrameBudget = previous->hasFrameBudget;
+		backend->budgetLevelNum = previous->budgetLevelNum;
+		backend->budgetFrameNum = previous->budgetFrameNum;
+		backend->remainingFrameInstructions = previous->remainingFrameInstructions;
+		backend->frameDiagnostics = previous->frameDiagnostics;
+		backend->previousFrameDiagnostics = previous->previousFrameDiagnostics;
+		backend->hasPreviousFrameDiagnostics = previous->hasPreviousFrameDiagnostics;
+	}
+	backend->stagingNativeGuard = false;
+	PangeaPresentation_Reset();
+	PangeaDialogue_ClearDefinitions();
+	PangeaScript_ResetCommandTrace();
 }
 
 PangeaScriptStatus PangeaScriptBackend_Load(PangeaScriptBackend* backend, const char* source, char* error, int errorCapacity)
@@ -3790,7 +4211,7 @@ PangeaScriptStatus PangeaScriptBackend_Reload(PangeaScriptBackend* backend, cons
 PangeaScriptStatus PangeaScriptBackend_CallLevelHook(PangeaScriptBackend* backend, PangeaScriptHook hook, const PangeaScriptLevelContext* context, char* error, int errorCapacity)
 {
 	if (!backend || !context) return PANGEA_SCRIPT_BAD_ARGUMENT;
-	if (hook == PANGEA_SCRIPT_HOOK_LEVEL_LOAD || hook == PANGEA_SCRIPT_HOOK_LEVEL_UNLOAD)
+	if (hook == PANGEA_SCRIPT_HOOK_LEVEL_UNLOAD)
 	{
 		PangeaScriptBackend_ResetObjectStates(backend);
 		backend->currentFrameNum = 0;
@@ -3802,41 +4223,25 @@ PangeaScriptStatus PangeaScriptBackend_CallLevelHook(PangeaScriptBackend* backen
 
 }
 
+static PangeaScriptStatus dispatch_timer(void* context, bool hasOwner,
+	PangeaScriptObjectHandle owner, char* error, int errorCapacity)
+{
+	PangeaScriptBackend* backend = context;
+	bool previousHasObject = backend->hasCurrentObject;
+	PangeaScriptObjectHandle previousObject = backend->currentObject;
+	backend->hasCurrentObject = hasOwner;
+	backend->currentObject = owner;
+	snprintf(backend->pendingCallback, sizeof(backend->pendingCallback), "%s", "timer");
+	PangeaScriptStatus status = protected_call(backend->lua, 0, 0, PANGEA_LUA_EVENT_BUDGET, error, errorCapacity);
+	backend->hasCurrentObject = previousHasObject;
+	backend->currentObject = previousObject;
+	return status;
+}
+
 static PangeaScriptStatus call_due_timers(PangeaScriptBackend* backend, char* error, int errorCapacity)
 {
-	for (int i = 0; i < (int)(sizeof(backend->timers) / sizeof(backend->timers[0])); i++)
-	{
-		if (!backend->timers[i].active || backend->timers[i].dueTimeSeconds > backend->currentLevelTimeSeconds) continue;
-		int callbackReference = backend->timers[i].callbackReference;
-		bool repeating = backend->timers[i].repeating;
-		if (repeating)
-		{
-			double interval=backend->timers[i].intervalSeconds;
-			double skipped=floor(((double)backend->currentLevelTimeSeconds-backend->timers[i].dueTimeSeconds)/interval)+1;
-			float deadline=(float)(backend->timers[i].dueTimeSeconds+skipped*interval);
-			backend->timers[i].dueTimeSeconds=deadline>backend->currentLevelTimeSeconds ? deadline : nextafterf(backend->currentLevelTimeSeconds,INFINITY);
-		}
-		else backend->timers[i].active = false;
-		lua_rawgeti(backend->lua, LUA_REGISTRYINDEX, callbackReference);
-		if (!repeating) luaL_unref(backend->lua, LUA_REGISTRYINDEX, callbackReference);
-		bool previousHasObject = backend->hasCurrentObject;
-		PangeaScriptObjectHandle previousObject = backend->currentObject;
-		backend->hasCurrentObject = backend->timers[i].hasOwner;
-		backend->currentObject = backend->timers[i].owner;
-		PangeaScriptStatus status = protected_call(backend->lua, 0, 0, PANGEA_LUA_EVENT_BUDGET, error, errorCapacity);
-		backend->hasCurrentObject = previousHasObject;
-		backend->currentObject = previousObject;
-		if (status != PANGEA_SCRIPT_OK)
-		{
-			if (repeating && backend->timers[i].active)
-			{
-				luaL_unref(backend->lua, LUA_REGISTRYINDEX, callbackReference);
-				backend->timers[i].active = false;
-			}
-			return status;
-		}
-	}
-	return PANGEA_SCRIPT_OK;
+	return PangeaScriptTimers_DispatchDue(&backend->timers, backend->lua, backend->currentLevelTimeSeconds,
+		dispatch_timer, backend, error, errorCapacity);
 }
 
 static PangeaScriptStatus call_due_tasks(PangeaScriptBackend* backend, char* error, int errorCapacity)
@@ -3878,11 +4283,37 @@ static PangeaScriptStatus call_dialogue_events(PangeaScriptBackend* backend, cha
 	return PANGEA_SCRIPT_OK;
 }
 
+static PangeaScriptStatus call_resource_events(PangeaScriptBackend* backend, char* error, int capacity)
+{
+	lua_State* lua = backend->lua;
+	int top = lua_gettop(lua);
+	lua_getfield(lua, LUA_REGISTRYINDEX, "PangeaResourceLibrary");
+	PangeaScriptStatus status = PANGEA_SCRIPT_OK;
+	if (lua_istable(lua, -1))
+	{
+		lua_getfield(lua,-1,"_pending");
+		bool pending=lua_toboolean(lua,-1);
+		lua_pop(lua,1);
+		if (!pending && !PangeaScript_HasObjectNotices()) { lua_settop(lua,top); return PANGEA_SCRIPT_OK; }
+		lua_getfield(lua, -1, "_update");
+		if (lua_isfunction(lua, -1))
+		{
+			bool previousExecuted=backend->lastHookExecuted;
+			status = protected_call(lua, 0, 1, PANGEA_LUA_EVENT_BUDGET, error, capacity);
+			if (status==PANGEA_SCRIPT_OK) backend->lastHookExecuted=previousExecuted || lua_toboolean(lua,-1);
+		}
+	}
+	lua_settop(lua, top);
+	return status;
+}
+
 PangeaScriptStatus PangeaScriptBackend_CallFrameHook(PangeaScriptBackend* backend, const PangeaScriptFrameContext* context, char* error, int errorCapacity)
 {
 	if (!backend || !context) return PANGEA_SCRIPT_BAD_ARGUMENT;
 	backend->currentFrameNum = context->frameNum; backend->currentDeltaSeconds = context->deltaSeconds; backend->currentLevelTimeSeconds = context->levelTimeSeconds;
 	backend->currentLevelNum = context->levelNum;
+	PangeaScriptStatus resourceStatus = call_resource_events(backend, error, errorCapacity);
+	if (resourceStatus != PANGEA_SCRIPT_OK) return resourceStatus;
 	PangeaPresentation_Update(context->deltaSeconds);
 	PangeaScriptStatus presentationStatus=call_dialogue_events(backend,error,errorCapacity);
 	if (presentationStatus!=PANGEA_SCRIPT_OK) return presentationStatus;
@@ -3998,6 +4429,8 @@ PangeaScriptStatus PangeaScriptBackend_CallObjectFrameHook(PangeaScriptBackend* 
 	}
 	lua_pushstring(backend->lua, context->objectType ? context->objectType : "");
 	lua_setfield(backend->lua, -2, "objectType");
+	lua_pushstring(backend->lua, context->definitionId ? context->definitionId : "");
+	lua_setfield(backend->lua, -2, "definitionId");
 	lua_pushstring(backend->lua, context->event ? context->event : "frame");
 	lua_setfield(backend->lua, -2, "event");
 	if (context->hasEventValue)
@@ -4113,10 +4546,13 @@ PangeaScriptStatus PangeaScriptBackend_CallPickupHook(PangeaScriptBackend* backe
 PangeaScriptStatus PangeaScriptBackend_CallWeaponHitHook(PangeaScriptBackend* backend, const PangeaScriptWeaponHitContext* context, PangeaScriptWeaponHitResult* result, char* error, int errorCapacity)
 {
 	if (!backend || !context || !result) return PANGEA_SCRIPT_BAD_ARGUMENT;
+	result->hasDamage = false;
+	result->damage = context->damage;
 	if (!push_hook(backend, "onWeaponHit")) return PANGEA_SCRIPT_OK;
 	push_base_context(backend, context->levelNum);
 	lua_pushinteger(backend->lua, context->playerNum); lua_setfield(backend->lua, -2, "playerNum");
 	lua_pushstring(backend->lua, context->weaponId ? context->weaponId : ""); lua_setfield(backend->lua, -2, "weaponId");
+	lua_pushstring(backend->lua, context->attackKind ? context->attackKind : "native-hit"); lua_setfield(backend->lua, -2, "attackKind");
 	lua_pushinteger(backend->lua, context->weaponType); lua_setfield(backend->lua, -2, "weaponType");
 	lua_pushinteger(backend->lua, context->targetType); lua_setfield(backend->lua, -2, "targetType");
 	lua_pushinteger(backend->lua, context->targetFlags); lua_setfield(backend->lua, -2, "targetFlags");
@@ -4134,7 +4570,13 @@ PangeaScriptStatus PangeaScriptBackend_CallWeaponHitHook(PangeaScriptBackend* ba
 		read_common_result(backend->lua, &result->handled, &result->scoreDelta);
 		result->hasApplyDamage = read_optional_boolean(backend->lua, -1, "applyDamage", &result->applyDamage);
 		read_optional_boolean(backend->lua, -1, "destroyTarget", &result->destroyTarget);
-		lua_getfield(backend->lua, -1, "damage"); if (lua_isnumber(backend->lua, -1)) result->damage = (float) lua_tonumber(backend->lua, -1); lua_pop(backend->lua, 1);
+		lua_getfield(backend->lua, -1, "damage");
+		if (lua_isnumber(backend->lua, -1))
+		{
+			result->hasDamage = true;
+			result->damage = (float)lua_tonumber(backend->lua, -1);
+		}
+		lua_pop(backend->lua, 1);
 	}
 	if (status == PANGEA_SCRIPT_OK && (!isfinite(result->damage) || result->damage < 0.0f))
 	{
@@ -4150,6 +4592,7 @@ PangeaScriptStatus PangeaScriptBackend_CallDamageHook(PangeaScriptBackend* backe
 	if (!backend || !context || !result) return PANGEA_SCRIPT_BAD_ARGUMENT;
 	if (!push_hook(backend, "onDamage")) return PANGEA_SCRIPT_OK;
 	push_base_context(backend, context->levelNum);
+	lua_pushstring(backend->lua,context->attackKind ? context->attackKind : "native-hit"); lua_setfield(backend->lua,-2,"attackKind");
 	lua_pushinteger(backend->lua, context->playerNum); lua_setfield(backend->lua, -2, "playerNum");
 	lua_pushinteger(backend->lua, context->cause); lua_setfield(backend->lua, -2, "cause");
 	lua_pushnumber(backend->lua, context->damage); lua_setfield(backend->lua, -2, "damage");
@@ -4186,6 +4629,7 @@ PangeaScriptStatus PangeaScriptBackend_CallDamageAppliedHook(PangeaScriptBackend
 	if (!backend || !context) return PANGEA_SCRIPT_BAD_ARGUMENT;
 	if (!push_hook(backend, "onDamageApplied")) return PANGEA_SCRIPT_OK;
 	push_base_context(backend, context->levelNum);
+	lua_pushstring(backend->lua,context->attackKind ? context->attackKind : "native-hit"); lua_setfield(backend->lua,-2,"attackKind");
 	lua_pushinteger(backend->lua, context->playerNum); lua_setfield(backend->lua, -2, "playerNum");
 	lua_pushinteger(backend->lua, context->cause); lua_setfield(backend->lua, -2, "cause");
 	lua_pushnumber(backend->lua, context->damage); lua_setfield(backend->lua, -2, "damage");
@@ -4252,3 +4696,15 @@ PangeaScriptStatus PangeaScriptBackend_CallPlayerEvent(PangeaScriptBackend* back
 }
 
 #include "pangea_script_hook_boundary.inc"
+
+bool PangeaScriptBackend_GetCallbackOwner(const PangeaScriptBackend* backend, PangeaScriptObjectHandle* outOwner)
+{
+	if (!backend || !outOwner || !backend->callbackDepth) return false;
+	*outOwner = backend->hasCurrentObject ? backend->currentObject : (PangeaScriptObjectHandle){0};
+	return true;
+}
+
+const char* PangeaScriptBackend_GetCallbackSource(const PangeaScriptBackend* backend)
+{
+	return backend && backend->hasActiveLocation ? backend->activeLocation.source : "";
+}

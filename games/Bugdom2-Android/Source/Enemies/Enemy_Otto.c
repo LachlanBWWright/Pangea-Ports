@@ -118,12 +118,12 @@ Boolean AddEnemy_Otto(TerrainItemEntryType *itemPtr, float x, float z)
 {
 ObjNode	*newObj;
 
-	if (gNumEnemies >= gMaxEnemies)								// keep from getting absurd
+	if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemies >= gMaxEnemies)								// keep from getting absurd
 		return(false);
 
 	if (!(itemPtr->parm[3] & 1))								// see if always add
 	{
-		if (gNumEnemyOfKind[ENEMY_KIND_OTTO] >= MAX_OTTOS)
+		if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemyOfKind[ENEMY_KIND_OTTO] >= MAX_OTTOS)
 			return(false);
 	}
 
@@ -674,6 +674,9 @@ static Boolean HurtOtto(ObjNode *enemy, float damage)
 
 static void KillOtto(ObjNode *enemy)
 {
+#ifdef PANGEA_ENABLE_SCRIPTING
+	PangeaScript_MarkObjectDead((PangeaScriptObjectHandle){enemy->ScriptObjectID, enemy->ScriptObjectGeneration});
+#endif
 	enemy->CType 				= CTYPE_MISC;				// no longer an enemy
 	enemy->HurtCallback 		= nil;
 	enemy->GotKickedCallback 	= nil;

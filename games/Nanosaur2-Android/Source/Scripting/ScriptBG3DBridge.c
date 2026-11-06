@@ -40,7 +40,7 @@ bool Nanosaur2Script_LoadCustomSkeleton(Byte type, FSSpec* skeletonSpec, FSSpec*
 	int jumpResult;
 	int group = MODEL_GROUP_SKELETONBASE + type;
 
-	if (!skeletonSpec || !modelSpec || type >= MAX_SKELETON_TYPES)
+	if (!skeletonSpec || !modelSpec || type < SKELETON_TYPE_SCRIPT_CUSTOM_BASE || type >= MAX_SKELETON_TYPES)
 		return false;
 
 	jumpResult = setjmp(gNanosaur2ScriptFatalJump);

@@ -1080,6 +1080,9 @@ float	fps = gFramesPerSecondFrac;
 				if (human->CType == INVALID_NODE_FLAG) return;
 #endif
 				bool nativeReward = OttoScript_RecordNativeRescue(human->HumanType);
+#ifdef PANGEA_ENABLE_SCRIPTING
+				PangeaScript_NotifyInteraction("delivered",0,(PangeaScriptObjectHandle){human->ScriptObjectID,human->ScriptObjectGeneration});
+#endif
 
 				PlayEffect3D(EFFECT_TELEPORTHUMAN, &human->Coord);
 

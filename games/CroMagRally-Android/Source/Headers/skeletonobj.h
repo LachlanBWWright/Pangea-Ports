@@ -45,6 +45,7 @@ extern	void InitSkeletonManager(void);
 void ShutdownSkeletonManager(void);
 void LoadASkeleton(Byte num);
 Boolean IsSkeletonTypeLoaded(short skeletonType);
+int GetLoadedSkeletonAnimationCount(short skeletonType);
 Boolean LoadCustomSkeleton(Byte num, FSSpec* skeletonSpec, FSSpec* modelSpec);
 extern	void FreeSkeletonFile(Byte skeletonType);
 extern	void FreeAllSkeletonFiles(short skipMe);

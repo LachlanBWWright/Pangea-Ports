@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../../../../shared/enemy_limits.h"
+
 
 		/* MY BUILD OPTIONS */
 
@@ -286,6 +288,8 @@ int GetOttoItemModelGroup(int itemType);
 int GetOttoCurrentModelGroup(void);
 int GetOttoLevelModelGroup(int level);
 int GetOttoLevelSpriteGroup(int level);
+int GetOttoPlantModelGroup(int variant);
+int GetOttoPostModelGroup(int variant);
 extern	int						gNumSpritesInGroupList[MAX_SPRITE_GROUPS];
 extern	int						gPolysThisFrame;
 extern	int						gVRAMUsedThisFrame;

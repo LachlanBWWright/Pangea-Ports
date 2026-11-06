@@ -1,9 +1,11 @@
 #include "../shared/script/pangea_script.h"
 #include "../shared/script/pangea_script_backend.h"
+#include "../shared/script/pangea_script_config.h"
 
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 typedef struct GameSampleCase
@@ -51,6 +53,32 @@ static const GameSampleCase kGameCases[] =
 };
 
 static int gNativeSpawnCount;
+
+static void test_bundled_default_config(const GameSampleCase* game)
+{
+	char path[1024];
+	snprintf(path, sizeof(path), "%s/games/%s/Data/Scripts/config/levels.json", PANGEA_PORTS_SOURCE_DIR, game->gameId);
+	FILE* file = fopen(path, "rb");
+	if (!file) fprintf(stderr, "Could not read bundled config: %s\n", path);
+	assert(file);
+	assert(fseek(file, 0, SEEK_END) == 0);
+	long length = ftell(file);
+	assert(length > 0);
+	assert(fseek(file, 0, SEEK_SET) == 0);
+	char* json = calloc((size_t)length + 1, 1);
+	PangeaConfig* config = calloc(1, sizeof(*config));
+	assert(json && config);
+	assert(fread(json, 1, (size_t)length, file) == (size_t)length);
+	assert(fclose(file) == 0);
+	char error[512] = {0};
+	PangeaScriptStatus status = PangeaScript_ParseConfig(json, 0, config, error, sizeof(error));
+	if (status != PANGEA_SCRIPT_OK) fprintf(stderr, "%s bundled config rejected: %s\n", game->gameName, error);
+	assert(status == PANGEA_SCRIPT_OK && config->version == 1);
+	assert(PangeaScript_ParseConfig(json, 99999, config, error, sizeof(error)) == PANGEA_SCRIPT_OK);
+	assert(!config->level.hasConfig && config->level.scriptPath[0] == '\0');
+	free(config);
+	free(json);
+}
 
 static int get_player_count(void) { return 1; }
 
@@ -246,7 +274,7 @@ static void test_game_runtime_apis(const GameSampleCase* game, PangeaScriptBacke
 	PangeaScriptCommandTrace secondTrace;
 	PangeaScript_GetCommandTrace(&secondTrace);
 	assert(secondTrace.commandCount == 1 && !secondTrace.overflow);
-	assert(secondTrace.entryCount == 1 && secondTrace.hash == 0xbfc9a2b3u);
+	assert(secondTrace.entryCount == 1 && secondTrace.hash == 0x62684392u);
 	PangeaScriptCommandTraceEntry secondEntry;
 	assert(PangeaScript_GetCommandTraceEntry(0, &secondEntry));
 	assert(strcmp(secondEntry.commandId, "pangea.object.setPosition") == 0);
@@ -359,6 +387,7 @@ static void test_custom_object_sample(const GameSampleCase* game, PangeaScriptBa
 	assert(nearly_equal(beacon.position.y, 116));
 	assert(nearly_equal(beacon.position.z, 30));
 	assert(nearly_equal(beacon.rotation.y, 0.78539816f));
+	assert(PangeaScript_UnregisterObject(handle));
 }
 
 static void test_public_object_lifecycle(const GameSampleCase* game)
@@ -652,6 +681,7 @@ int main(int argc, char** argv)
 		fprintf(stderr, "unknown game case: %s\n", argv[1]);
 		return 2;
 	}
+	test_bundled_default_config(game);
 	PangeaScriptGameInfo gameInfo =
 	{
 		.gameId = game->gameId,

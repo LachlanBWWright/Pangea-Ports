@@ -41,6 +41,11 @@ Boolean IsSkeletonTypeLoaded(short skeletonType)
 	return skeletonType >= 0 && skeletonType < MAX_SKELETON_TYPES && gLoadedSkeletonsList[skeletonType] != nil;
 }
 
+int GetSkeletonAnimationCount(short skeletonType)
+{
+	return IsSkeletonTypeLoaded(skeletonType) ? gLoadedSkeletonsList[skeletonType]->NumAnims : 0;
+}
+
 short	    gNumDecomposedTriMeshesInSkeleton[MAX_SKELETON_TYPES];
 
 

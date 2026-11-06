@@ -217,7 +217,8 @@ Byte	group,type;
 	group = newObjDef->group;											// get group #
 	type = newObjDef->type;												// get type #
 	
-	GAME_ASSERT(type < gNumObjectsInGroupList[group]);					// see if illegal
+	if (type >= gNumObjectsInGroupList[group])
+		DoFatalAlert("Model %d:%d is unavailable (%d models loaded)", group, type, gNumObjectsInGroupList[group]);
 
 	TQ3TriMeshFlatGroup* meshList = &gObjectGroupList[group][type];
 	AttachGeometryToDisplayGroupObject(

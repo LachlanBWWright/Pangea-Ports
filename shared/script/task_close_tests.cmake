@@ -1,0 +1,8 @@
+add_executable(PangeaTaskCloseTests ../../tests/test_task_close.c)
+target_link_libraries(PangeaTaskCloseTests PRIVATE PangeaScript)
+target_compile_options(PangeaTaskCloseTests PRIVATE $<$<C_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Werror;-UNDEBUG>)
+if(EMSCRIPTEN)
+	target_link_options(PangeaTaskCloseTests PRIVATE "-sALLOW_MEMORY_GROWTH=1" "-sSTACK_SIZE=262144")
+endif()
+add_test(NAME PangeaTaskCloseTests COMMAND PangeaTaskCloseTests)
+set_tests_properties(PangeaTaskCloseTests PROPERTIES TIMEOUT 15)

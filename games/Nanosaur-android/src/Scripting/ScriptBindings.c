@@ -13,6 +13,7 @@
 
 
 static void LogScriptStatus(const char* action, PangeaScriptStatus status);
+static bool ScriptSkeletonLoaded(int type) { return type>=0 && type<MAX_SKELETON_TYPES && IsSkeletonTypeLoaded((Byte)type); }
 static int GetScriptSkeletonFrame(const SkeletonObjDataType* skeleton);
 
 static TerrainItemEntryType gScriptTerrainItems[256];
@@ -131,11 +132,13 @@ static bool MakeDataAssetPath(const char* source, char* destination, size_t capa
 	return true;
 }
 
-static Boolean IsSafeCustomAsset(const FSSpec* spec)
+static Boolean IsSafeCustomAsset(const FSSpec* spec, bool resourceFork)
 {
 	short refNum;
 	long size;
-	if (!spec || FSpOpenDF(spec, fsRdPerm, &refNum) != noErr) return false;
+	if (!spec) return false;
+	OSErr status = resourceFork ? FSpOpenRF(spec, fsRdPerm, &refNum) : FSpOpenDF(spec, fsRdPerm, &refNum);
+	if (status != noErr) return false;
 	Boolean valid = GetEOF(refNum, &size) == noErr && size > 0 && size <= 16 * 1024 * 1024;
 	FSClose(refNum);
 	return valid;
@@ -159,7 +162,7 @@ static int GetCustomModelGroup(const char* modelPath)
 	if (!MakeDataAssetPath(modelPath, dataPath, sizeof(dataPath)) ||
 		FSMakeFSSpec(gDataSpec.vRefNum, gDataSpec.parID, dataPath, &spec) != noErr)
 		return -1;
-	if (!IsSafeCustomAsset(&spec)) return -1;
+	if (!IsSafeCustomAsset(&spec, false)) return -1;
 	for (int i = 0; i < MODEL_GROUP_SCRIPT_CUSTOM_COUNT; i++)
 	{
 		int group = MODEL_GROUP_SCRIPT_CUSTOM_BASE + i;
@@ -190,7 +193,7 @@ static int GetCustomSkeletonType(const PangeaScriptCustomObjectDefinition* defin
 	}
 	if (!MakeDataAssetPath(definition->modelPath, modelPath, sizeof(modelPath)) || !MakeDataAssetPath(definition->skeletonPath, skeletonPath, sizeof(skeletonPath))) return -1;
 	if (FSMakeFSSpec(gDataSpec.vRefNum, gDataSpec.parID, modelPath, &modelSpec) != noErr || FSMakeFSSpec(gDataSpec.vRefNum, gDataSpec.parID, skeletonPath, &skeletonSpec) != noErr) return -1;
-	if (!IsSafeCustomAsset(&modelSpec) || !IsSafeCustomAsset(&skeletonSpec)) return -1;
+	if (!IsSafeCustomAsset(&modelSpec, false) || !IsSafeCustomAsset(&skeletonSpec, true)) return -1;
 	for (int i = 0; i < SKELETON_TYPE_SCRIPT_CUSTOM_COUNT; i++)
 	{
 		int type = SKELETON_TYPE_SCRIPT_CUSTOM_BASE + i;
@@ -457,7 +460,10 @@ static bool NanosaurScript_GetObjectAnimationFrame(void* nativeObject, int* outF
 static bool NanosaurScript_SetObjectAnimation(void* nativeObject, int animation, float speed, float blendSeconds)
 {
 	ObjNode* obj = (ObjNode*) nativeObject;
-	if (!obj || !obj->Skeleton || obj->CType == INVALID_NODE_FLAG || animation < 0)
+	if (!obj || !obj->Skeleton || !obj->Skeleton->skeletonDefinition || obj->CType == INVALID_NODE_FLAG ||
+		animation < 0 || animation >= obj->Skeleton->skeletonDefinition->NumAnims ||
+		!isfinite(speed) || speed < 0 || !isfinite(blendSeconds) || blendSeconds < 0 ||
+		(blendSeconds > 0 && !isfinite(1.0f / blendSeconds)))
 		return false;
 	if (blendSeconds > 0.0f)
 		MorphToSkeletonAnim(obj->Skeleton, animation, 1.0f / blendSeconds);
@@ -508,6 +514,9 @@ static bool NanosaurScript_GetJointPosition(void* nativeObject, int joint, Pange
 	return true;
 }
 
+#define PANGEA_OBJECT_ALPHA RenderModifiers.diffuseColor.a
+#include "pangea_object_opacity.inc"
+
 static const PangeaScriptObjectOps kNanosaurPlayerObjectOps =
 {
 	.getPosition = NanosaurScript_GetObjectPosition,
@@ -523,6 +532,9 @@ static const PangeaScriptObjectOps kNanosaurPlayerObjectOps =
 	.getHealth = NanosaurScript_GetObjectHealth,
 	.getDamage = NanosaurScript_GetObjectDamage,
 	.setHealth = NanosaurScript_SetObjectHealth,
+	.setOpacity = ScriptServiceSetOpacity,
+	.getOpacity = ScriptServiceGetOpacity,
+	.getAnimationCount = ScriptServiceGetAnimationCount,
 	.setDamage = NanosaurScript_SetObjectDamage,
 	.setPosition = NanosaurScript_SetObjectPosition,
 	.setVelocity = NanosaurScript_SetObjectVelocity,
@@ -738,6 +750,7 @@ Boolean NanosaurScript_OnWeaponHit(ObjNode* weapon, ObjNode* target, float damag
 		.targetFlags = target ? target->StatusBits : 0,
 		.damage = damage,
 		.weaponId = "nanosaur.projectile",
+		.attackKind = "projectile",
 		.weapon = {0},
 		.target = {0},
 		.position = target ? (PangeaScriptVector3){target->Coord.x, target->Coord.y, target->Coord.z} : (PangeaScriptVector3){0},
@@ -987,7 +1000,8 @@ static ObjNode* MakeScriptedVisual(const PangeaScriptCustomObjectDefinition* def
 	{
 		int animation = ResolveInitialAnimation(definition);
 		int skeletonType = definition->visualKind == PANGEA_SCRIPT_VISUAL_CUSTOM_SKELETON ? GetCustomSkeletonType(definition) : definition->skeletonType;
-		if (skeletonType < 0 || skeletonType >= MAX_SKELETON_TYPES || animation < 0 || !IsSkeletonTypeLoaded(skeletonType))
+		if (skeletonType < 0 || skeletonType >= MAX_SKELETON_TYPES ||
+			!IsSkeletonAnimationValid(skeletonType, animation))
 			return nil;
 		gNewObjectDefinition = (NewObjectDefinitionType)
 		{
@@ -1492,24 +1506,28 @@ static const PangeaScriptNativeItem kNativeItems[] =
 	},
 	{
 		.id = "nanosaur.triceratops",
+		.actorRequirements = &(const PangeaScriptNativeActorRequirements){SKELETON_TYPE_TRICER,-1},
 		.nativeType = 2,
 		.category = "enemy",
 		.dependencySummary = "Triceratops assets, terrain, and native enemy AI",
 	},
 	{
 		.id = "nanosaur.rex",
+		.actorRequirements = &(const PangeaScriptNativeActorRequirements){SKELETON_TYPE_REX,-1},
 		.nativeType = 3,
 		.category = "enemy",
 		.dependencySummary = "Rex assets, terrain, and native enemy AI",
 	},
 	{
 		.id = "nanosaur.pteranodon",
+		.actorRequirements = &(const PangeaScriptNativeActorRequirements){SKELETON_TYPE_PTERA,-1},
 		.nativeType = 7,
 		.category = "enemy",
 		.dependencySummary = "Pteranodon assets, terrain, and native enemy AI",
 	},
 	{
 		.id = "nanosaur.stegosaurus",
+		.actorRequirements = &(const PangeaScriptNativeActorRequirements){SKELETON_TYPE_STEGO,-1},
 		.nativeType = 8,
 		.category = "enemy",
 		.dependencySummary = "Stegosaurus assets, terrain, and native enemy AI",
@@ -1597,6 +1615,7 @@ static bool GetScriptPlayer(int playerNum, PangeaScriptPlayerSnapshot* outPlayer
 	if (playerNum != 0 || !outPlayer || !gPlayerObj) return false;
 	*outPlayer = (PangeaScriptPlayerSnapshot){.position = {gPlayerObj->Coord.x, gPlayerObj->Coord.y, gPlayerObj->Coord.z}, .velocity = {gPlayerObj->Delta.x, gPlayerObj->Delta.y, gPlayerObj->Delta.z}, .hasVelocity = true, .collisionEnabled = gPlayerObj->CType != 0 && (gPlayerObj->StatusBits & STATUS_BIT_NOCOLLISION) == 0, .hasCollisionEnabled = true, .health = gMyHealth, .hasHealth = true, .fuel = gFuel, .hasFuelState = true, .score = (int64_t) gScore, .hasScore = true, .lives = gNumLives, .hasLives = true, .activeWeapon = gCurrentAttackMode, .hasWeaponState = true, .weaponCount = NUM_ATTACK_MODES, .shieldActive = gShieldTimer > 0.0f, .hasShieldState = true, .invulnerable = gPlayerObj->InvincibleTimer > 0.0f, .hasInvulnerabilityState = true, .dead = gPlayerGotKilledFlag, .hasDeathState = true, .levelComplete = gWonGameFlag, .hasLevelCompletionState = true, .invulnerabilityTimeRemaining = gPlayerObj->InvincibleTimer, .hasInvulnerabilityTimerState = true, .active = true};
 	outPlayer->jetThrust = gPlayerObj->JetThrust;
+	outPlayer->object = (PangeaScriptObjectHandle){gPlayerObj->ScriptObjectID, gPlayerObj->ScriptObjectGeneration};
 	outPlayer->hasFlightState = true;
 	outPlayer->grounded = (gPlayerObj->StatusBits & STATUS_BIT_ONGROUND) != 0;
 	outPlayer->hasGroundedState = true;
@@ -1727,6 +1746,12 @@ static bool GetScriptInput(int playerNum, PangeaScriptInputSnapshot* output)
 	return true;
 }
 
+extern bool NanosaurScript_ReadTerrainCell(int row, int col, PangeaScriptVector3 points[4], bool* backward);
+#define PANGEA_SCRIPT_TERRAIN_READY (gTerrainHeightMapLayer != NULL)
+#define PANGEA_SCRIPT_READ_TERRAIN_CELL(row,col,points,backward) NanosaurScript_ReadTerrainCell(row,col,points,backward)
+#define PANGEA_SCRIPT_NO_FENCES
+#include "pangea_native_world_geometry.inc"
+
 static bool SampleScriptTerrain(float x, float z, PangeaScriptTerrainSample* output)
 {
 	if (!output || !isfinite(x) || !isfinite(z) || x < 0.0f || z < 0.0f || x >= gTerrainUnitWidth || z >= gTerrainUnitDepth) return false;
@@ -1782,6 +1807,8 @@ static const PangeaScriptGameplayOps kScriptGameplay = {
 	.getInput = GetScriptInput,
 	.sampleTerrain = SampleScriptTerrain,
 	.overlapBox = OverlapScriptBox,
+	.visitGeometry = ScriptVisitWorldGeometry,
+	.geometrySurfaces = (1u << PANGEA_SCRIPT_SURFACE_TERRAIN),
 	.collisionCategories = kScriptCollisionCategories,
 	.collisionCategoryCount = sizeof(kScriptCollisionCategories) / sizeof(kScriptCollisionCategories[0]),
 	.getState = GetScriptState,
@@ -1806,6 +1833,8 @@ void NanosaurScript_Init(void)
 		.gameName = "Nanosaur",
 		.gameplay = &kScriptGameplay,
 		.spawnNative = SpawnNativeItem,
+		.hasNativeConstructor = NanosaurHasNativeConstructor,
+		.isSkeletonLoaded = ScriptSkeletonLoaded,
 		.spawnScripted = SpawnScriptedObject,
 		.getPlayerCount = GetScriptPlayerCount,
 		.getPlayer = GetScriptPlayer,
@@ -1949,7 +1978,9 @@ Boolean NanosaurScript_OnTerrainItem(TerrainItemEntryType* itemPtr, int levelNum
 
 	PangeaScriptStatus status = PangeaScript_CallTerrainItemHook(&context);
 	LogScriptStatus("onTerrainItem", status);
-	return context.handled && context.markInUse;
+	if (context.handled && context.markInUse)
+		itemPtr->flags |= ITEM_FLAGS_INUSE;
+	return context.handled;
 }
 
 #endif

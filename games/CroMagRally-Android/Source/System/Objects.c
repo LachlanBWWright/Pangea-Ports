@@ -428,6 +428,14 @@ ObjNode		*thisNodePtr;
 		if (gGamePaused && !(thisNodePtr->StatusBits & STATUS_BIT_MOVEINPAUSE))
 			goto next;
 
+#ifdef PANGEA_ENABLE_SCRIPTING
+		if (thisNodePtr->ScriptDeleteRequested)
+		{
+			DeleteObject(thisNodePtr);
+			goto next;
+		}
+#endif
+
 
 
 		KeepOldCollisionBoxes(thisNodePtr);					// keep old boxes & other stuff

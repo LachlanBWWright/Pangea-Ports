@@ -67,12 +67,12 @@ Boolean AddEnemy_Stego(TerrainItemEntryType *itemPtr, long x, long z)
 {
 ObjNode	*newObj;
 
-	if (gNumEnemies >= MAX_ENEMIES)				// keep from getting absurd
+	if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemies >= MAX_ENEMIES)
 		return(false);
 
 	if (!(itemPtr->parm[3] & 1))				// see if always add 
 	{
-		if (gNumEnemyOfKind[ENEMY_KIND_STEGO] >= MAX_STEGO)
+		if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemyOfKind[ENEMY_KIND_STEGO] >= MAX_STEGO)
 			return(false);
 	}
 

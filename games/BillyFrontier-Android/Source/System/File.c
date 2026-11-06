@@ -28,6 +28,7 @@ static int gScriptLoadedSaveSlot;
 /****************************/
 
 static void ReadDataFromSkeletonFile(SkeletonDefType *skeleton, FSSpec *fsSpec, int skeletonType);
+static bool ValidateCustomSkeletonResources(void);
 static void ReadDataFromPlayfieldFile(FSSpec *specPtr);
 static void ReadLevelMetadata(void);
 static void ClearLevelMetadata(void);
@@ -179,12 +180,87 @@ SkeletonDefType* LoadSkeletonFileFromSpecs(short skeletonType, FSSpec* skeletonS
 	if (refNum < 0) return nil;
 	UseResFile(refNum);
 	if (ResError()) { CloseResFile(refNum); return nil; }
+	if (!ValidateCustomSkeletonResources()) { CloseResFile(refNum); return nil; }
 	skeleton = (SkeletonDefType*)AllocPtr(sizeof(SkeletonDefType));
 	if (!skeleton) { CloseResFile(refNum); return nil; }
 	ReadDataFromSkeletonFile(skeleton, modelSpec, skeletonType);
 	PrimeBoneData(skeleton);
 	CloseResFile(refNum);
 	return skeleton;
+}
+
+static bool SkeletonResourceHasSize(ResType type, short id, size_t size)
+{
+	Handle resource = GetResource(type, id);
+	if (!resource) return false;
+	bool valid = GetHandleSize(resource) >= 0 && (size_t)GetHandleSize(resource) >= size;
+	ReleaseResource(resource);
+	return valid;
+}
+
+static bool SkeletonResourceRead(ResType type, short id, size_t offset, void* output, size_t size)
+{
+	Handle resource = GetResource(type, id);
+	if (!resource) return false;
+	Size length = GetHandleSize(resource);
+	bool valid = length >= 0 && offset <= (size_t)length && size <= (size_t)length - offset;
+	if (valid) memcpy(output, *resource + offset, size);
+	ReleaseResource(resource);
+	return valid;
+}
+
+static bool SkeletonResourceIndices(ResType type, short id, int count, int maximum)
+{
+	Handle resource = GetResource(type, id);
+	if (!resource) return false;
+	Size size = GetHandleSize(resource);
+	bool valid = size >= 0 && (size_t)size >= count * sizeof(uint16_t);
+	for (int i = 0; valid && i < count; i++) valid = UnpackU16BE(*resource + i * sizeof(uint16_t)) < maximum;
+	ReleaseResource(resource);
+	return valid;
+}
+
+static bool ValidateCustomSkeletonResources(void)
+{
+	SkeletonFile_Header_Type header;
+	if (!SkeletonResourceRead('Hedr', 1000, 0, &header, sizeof(header))) return false;
+	int version = UnpackU16BE(&header.version);
+	int animations = UnpackU16BE(&header.numAnims);
+	int joints = UnpackU16BE(&header.numJoints);
+	if (version != SKELETON_FILE_VERS_NUM || animations < 1 || animations > MAX_ANIMS || joints < 1 || joints > MAX_JOINTS) return false;
+	Handle relativePoints = GetResource('RelP', 1000);
+	if (!relativePoints) return false;
+	Size pointsSize = GetHandleSize(relativePoints);
+	ReleaseResource(relativePoints);
+	if (pointsSize <= 0 || pointsSize % sizeof(OGLPoint3D) || pointsSize / sizeof(OGLPoint3D) > MAX_DECOMPOSED_POINTS) return false;
+	for (int joint = 0; joint < joints; joint++)
+	{
+		File_BoneDefinitionType bone;
+		if (!SkeletonResourceRead('Bone', 1000 + joint, 0, &bone, sizeof(bone))) return false;
+		const uint8_t* parentBytes = (const uint8_t*)&bone.parentBone;
+		uint32_t parentBits = (uint32_t)parentBytes[0] << 24 | (uint32_t)parentBytes[1] << 16 | (uint32_t)parentBytes[2] << 8 | parentBytes[3];
+		int parent = (int32_t)parentBits;
+		if (parent < -1 || parent >= joint) return false;
+		int points = UnpackU16BE(&bone.numPointsAttachedToBone);
+		int normals = UnpackU16BE(&bone.numNormalsAttachedToBone);
+		if (points > MAX_DECOMPOSED_POINTS || normals > MAX_DECOMPOSED_NORMALS) return false;
+		if (!SkeletonResourceIndices('BonP', 1000 + joint, points, pointsSize / sizeof(OGLPoint3D))) return false;
+		if (!SkeletonResourceIndices('BonN', 1000 + joint, normals, MAX_DECOMPOSED_NORMALS)) return false;
+	}
+	for (int animation = 0; animation < animations; animation++)
+	{
+		SkeletonFile_AnimHeader_Type header;
+		if (!SkeletonResourceRead('AnHd', 1000 + animation, 0, &header, sizeof(header))) return false;
+		int events = UnpackU16BE(&header.numAnimEvents);
+		if (events > MAX_ANIM_EVENTS || !SkeletonResourceHasSize('Evnt', 1000 + animation, events * sizeof(AnimEventType))) return false;
+		for (int joint = 0; joint < joints; joint++)
+		{
+			uint8_t frames;
+			if (!SkeletonResourceRead('NumK', 1000 + animation, joint, &frames, 1)) return false;
+			if (frames > MAX_KEYFRAMES || !SkeletonResourceHasSize('KeyF', 1000 + animation * 100 + joint, frames * sizeof(JointKeyframeType))) return false;
+		}
+	}
+	return true;
 }
 
 

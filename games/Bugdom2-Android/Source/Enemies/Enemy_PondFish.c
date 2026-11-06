@@ -106,7 +106,7 @@ Boolean AddEnemy_PondFish(TerrainItemEntryType *itemPtr, float x, float z)
 {
 ObjNode	*newObj;
 
-	if (gNumEnemyOfKind[ENEMY_KIND_PONDFISH] >= MAX_PONDFISH)
+	if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemyOfKind[ENEMY_KIND_PONDFISH] >= MAX_PONDFISH)
 		return(false);
 
 

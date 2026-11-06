@@ -61,7 +61,7 @@ void DeleteEnemy(ObjNode *theEnemy)
 {
 	StopAChannel(&theEnemy->EffectChannel);					// make sure sound has stopped
 
-	if (!(theEnemy->StatusBits & STATUS_BIT_ONSPLINE))		// spline enemies dont factor into the enemy counts!
+	if (theEnemy->NativeEnemy && !(theEnemy->StatusBits & STATUS_BIT_ONSPLINE))
 	{
 		gNumEnemyOfKind[theEnemy->Kind]--;					// dec kind count
 		if (gNumEnemyOfKind[theEnemy->Kind] < 0)
@@ -85,6 +85,7 @@ void DeleteEnemy(ObjNode *theEnemy)
 #endif
 	}
 
+	theEnemy->NativeEnemy = false;
 	DeleteObject(theEnemy);								// nuke the obj
 }
 
@@ -216,6 +217,7 @@ ObjNode	*newObj;
 	gNewObjectDefinition.scale 		= scale;
 
 	newObj = MakeNewSkeletonObject(&gNewObjectDefinition);
+	newObj->NativeEnemy = true;
 
 
 

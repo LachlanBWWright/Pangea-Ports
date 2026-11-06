@@ -1373,6 +1373,9 @@ Boolean PlayerCaptureFlag(ObjNode* car, ObjNode* flag)
 	flag->Mode = 1;
 	flag->PlayerNum = car->PlayerNum;
 	car->CapturedFlag = (Ptr)flag;
+#ifdef PANGEA_ENABLE_SCRIPTING
+	PangeaScript_NotifyInteraction("carried",car->PlayerNum,(PangeaScriptObjectHandle){flag->ScriptObjectID,flag->ScriptObjectGeneration});
+#endif
 	return true;
 }
 
@@ -1412,6 +1415,9 @@ ObjNode	*theTorch;
 	theTorch->Mode = 0;										// make normal again
 
 	theTorch->Delta.y = 1200;
+#ifdef PANGEA_ENABLE_SCRIPTING
+	PangeaScript_NotifyInteraction("dropped",theCar->PlayerNum,(PangeaScriptObjectHandle){theTorch->ScriptObjectID,theTorch->ScriptObjectGeneration});
+#endif
 
 	GetTerrainY(theTorch->Coord.x, theTorch->Coord.z);	// call this to calc terrain normal
 	if (gRecentTerrainNormal.y < .5f)					// if dropped on a steep slope, then reset to home
@@ -1491,6 +1497,9 @@ short	teamNum;
 		return(false);
 
 
+#ifdef PANGEA_ENABLE_SCRIPTING
+	PangeaScript_NotifyInteraction("delivered",whoNode->PlayerNum,(PangeaScriptObjectHandle){theTorch->ScriptObjectID,theTorch->ScriptObjectGeneration});
+#endif
 		/* DROP THE TORCH AT THE BASE */
 
 	whoNode->CapturedFlag = nil;								// player no longer has the torch

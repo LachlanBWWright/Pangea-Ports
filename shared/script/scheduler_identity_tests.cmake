@@ -1,0 +1,8 @@
+add_executable(PangeaSchedulerIdentityTests ../../tests/test_scheduler_identity.c)
+target_link_libraries(PangeaSchedulerIdentityTests PRIVATE PangeaScript)
+target_compile_options(PangeaSchedulerIdentityTests PRIVATE $<$<C_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Werror;-UNDEBUG>)
+if(EMSCRIPTEN)
+	target_link_options(PangeaSchedulerIdentityTests PRIVATE "-sALLOW_MEMORY_GROWTH=1" "-sSTACK_SIZE=262144")
+endif()
+add_test(NAME PangeaSchedulerIdentityTests COMMAND PangeaSchedulerIdentityTests)
+set_tests_properties(PangeaSchedulerIdentityTests PROPERTIES TIMEOUT 15)

@@ -19,6 +19,8 @@ project(${GAME_TARGET}
 	VERSION ${GAME_VERSION}
 	LANGUAGES C CXX)
 
+include("${CMAKE_CURRENT_SOURCE_DIR}/../../shared/enemy_limits.cmake")
+
 option(BUILD_SDL_FROM_SOURCE "Build SDL from source" OFF)
 option(SDL_STATIC "Static link SDL" OFF)
 option(PANGEA_SAFE_ITEM_LOADING "Skip invalid native item records instead of using strict alerts" OFF)
@@ -289,6 +291,7 @@ endif()
 
 if(PANGEA_ENABLE_SCRIPTING)
 	target_link_libraries(${GAME_TARGET} PRIVATE PangeaScript)
+	include("${CMAKE_CURRENT_SOURCE_DIR}/../../shared/script/data_dependencies.cmake")
 endif()
 
 # Add required frameworks for KillMacMouseAcceleration
@@ -398,6 +401,10 @@ configure_file(${CMAKE_SOURCE_DIR}/packaging/ReadMe.txt.in ${CMAKE_CURRENT_BINAR
 #------------------------------------------------------------------------------
 # EMSCRIPTEN / WEBASSEMBLY
 #------------------------------------------------------------------------------
+
+set(PANGEA_ITEM_HOOK_ADAPTER src/Scripting/ScriptBindings.c)
+set(PANGEA_ITEM_HOOK_DEFINITIONS PANGEA_ITEM_HOOK_GAME=4)
+include(../../shared/script/item_interception_tests.cmake)
 
 if(PANGEA_ENABLE_SCRIPTING AND PANGEA_BUILD_NATIVE_SCRIPT_TESTS AND UNIX AND NOT APPLE AND NOT EMSCRIPTEN)
 	enable_testing()

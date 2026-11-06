@@ -99,12 +99,12 @@ Boolean AddEnemy_HouseFly(TerrainItemEntryType *itemPtr, float x, float z)
 {
 ObjNode	*newObj;
 
-	if (gNumEnemies >= gMaxEnemies)								// keep from getting absurd
+	if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemies >= gMaxEnemies)								// keep from getting absurd
 		return(false);
 
 	if (!(itemPtr->parm[3] & 1))								// see if always add
 	{
-		if (gNumEnemyOfKind[ENEMY_KIND_HOUSEFLY] >= MAX_HOUSEFLYS)
+		if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemyOfKind[ENEMY_KIND_HOUSEFLY] >= MAX_HOUSEFLYS)
 			return(false);
 	}
 
@@ -650,6 +650,9 @@ static Boolean HurtHouseFly(ObjNode *enemy, float damage)
 
 static void KillHouseFly(ObjNode *enemy)
 {
+#ifdef PANGEA_ENABLE_SCRIPTING
+	PangeaScript_MarkObjectDead((PangeaScriptObjectHandle){enemy->ScriptObjectID, enemy->ScriptObjectGeneration});
+#endif
 	MorphToSkeletonAnim(enemy->Skeleton, HOUSEFLY_ANIM_DEATH, 4);
 }
 

@@ -122,7 +122,16 @@ static bool OverlapBox(const PangeaScriptBounds* bounds, unsigned int mask,
 	return true;
 }
 
+extern bool BugdomScript_ReadFenceQuad(int fence, int nub, PangeaScriptVector3 points[4]);
+#define PANGEA_SCRIPT_TERRAIN_READY (gMapYCoords && gMapInfoMatrix)
+#define PANGEA_SCRIPT_TERRAIN_LAYERS (gDoCeiling ? MAX_LAYERS : 1)
+#define PANGEA_SCRIPT_TERRAIN_HEIGHT(row,col) gMapYCoords[row][col].layerY[layer]
+#define PANGEA_SCRIPT_TERRAIN_BACKWARD(row,col) (gMapInfoMatrix[row][col].splitMode[layer] == SPLIT_BACKWARD)
+#define PANGEA_SCRIPT_READ_FENCE_QUAD(fence,nub,points) BugdomScript_ReadFenceQuad(fence,nub,points)
+#include "pangea_native_world_geometry.inc"
+
 const PangeaScriptGameplayOps kBugdomGameplayOps = {
+	.visitGeometry = ScriptVisitWorldGeometry, .geometrySurfaces = (1u << PANGEA_SCRIPT_SURFACE_TERRAIN) | (1u << PANGEA_SCRIPT_SURFACE_FENCE),
 	.getInput = GetInput, .sampleTerrain = SampleTerrain, .overlapBox = OverlapBox,
 	.collisionCategories = kCollisionCategories,
 	.collisionCategoryCount = sizeof(kCollisionCategories) / sizeof(kCollisionCategories[0]),

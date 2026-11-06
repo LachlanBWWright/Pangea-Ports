@@ -1,0 +1,8 @@
+add_executable(PangeaSchedulerSequenceTests ../../tests/test_scheduler_sequences.c)
+target_link_libraries(PangeaSchedulerSequenceTests PRIVATE PangeaScript)
+target_compile_options(PangeaSchedulerSequenceTests PRIVATE $<$<C_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Werror;-UNDEBUG>)
+if(EMSCRIPTEN)
+	target_link_options(PangeaSchedulerSequenceTests PRIVATE "-sALLOW_MEMORY_GROWTH=1" "-sSTACK_SIZE=262144")
+endif()
+add_test(NAME PangeaSchedulerSequenceTests COMMAND PangeaSchedulerSequenceTests)
+set_tests_properties(PangeaSchedulerSequenceTests PROPERTIES TIMEOUT 30)

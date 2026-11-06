@@ -1,4 +1,5 @@
 #pragma once
+int BugdomHasNativeConstructor(int type);
 
 #ifdef PANGEA_ENABLE_SCRIPTING
 
@@ -22,6 +23,8 @@ Boolean BugdomScript_OnSplineItem(SplineItemType* itemPtr, int levelNum, int spl
 Boolean BugdomScript_TryReplaceTerrainItem(TerrainItemEntryType* itemPtr, int itemIndex, int nativeType, float x, float z);
 int BugdomScript_ProbeTerrainReplacementJS(int itemIndex, int nativeType, float x, float z);
 int BugdomScript_ProbeCheckpointResetJS(void);
+const char* BugdomScript_ProbeStreamingSourceJS(void);
+int BugdomScript_ProbeDeathAndResetJS(void);
 int BugdomScript_ProbeSaveLoadJS(int saveSlot);
 Boolean BugdomScript_TryReplaceSplineItem(SplineItemType* itemPtr, int splineNum, int itemIndex);
 
@@ -50,6 +53,8 @@ bool BugdomScript_SetObjectActive(void* nativeObject, bool active);
 bool BugdomScript_SetObjectPosition(void* nativeObject, const PangeaScriptVector3* position);
 bool BugdomScript_SetObjectCollisionEnabled(void* nativeObject, bool enabled);
 bool BugdomScript_GetObjectBounds(void* nativeObject, PangeaScriptBounds* output);
+bool BugdomScript_SetObjectAnimation(void* nativeObject, int animation, float speed, float blendSeconds);
+bool BugdomScript_SetObjectAnimationNamed(void* nativeObject, const char* animation, float speed, float blendSeconds);
 extern const PangeaScriptGameplayOps kBugdomGameplayOps;
 extern const PangeaScriptStateField kBugdomStateFields[15];
 extern const int kBugdomStateFieldCount;

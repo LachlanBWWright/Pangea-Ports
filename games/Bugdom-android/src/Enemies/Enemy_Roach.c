@@ -92,7 +92,7 @@ ObjNode	*newObj;
 
 	if (!(itemPtr->parm[3] & 1))								// see if always add
 	{
-		if (gNumEnemyOfKind[ENEMY_KIND_ROACH] >= MAX_ROACHS)
+		if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemyOfKind[ENEMY_KIND_ROACH] >= MAX_ROACHS)
 			return(false);
 	}
 
@@ -524,6 +524,9 @@ Boolean KnockRoachOnButt(ObjNode *enemy, float dx, float dy, float dz, float dam
 
 Boolean KillRoach(ObjNode *theNode)
 {
+#ifdef PANGEA_ENABLE_SCRIPTING
+	PangeaScript_MarkObjectDead((PangeaScriptObjectHandle){theNode->ScriptObjectID, theNode->ScriptObjectGeneration});
+#endif
 	
 		/* IF ON SPLINE, DETACH */
 		

@@ -36,6 +36,13 @@ static void DisposeSkeletonDefinitionMemory(SkeletonDefType *skeleton);
 
 static SkeletonDefType		*gLoadedSkeletonsList[MAX_SKELETON_TYPES];
 
+int GetSkeletonAnimationCount(int skeletonType)
+{
+	if (skeletonType < 0 || skeletonType >= MAX_SKELETON_TYPES || !gLoadedSkeletonsList[skeletonType])
+		return 0;
+	return gLoadedSkeletonsList[skeletonType]->NumAnims;
+}
+
 Boolean IsSkeletonTypeLoaded(short skeletonType)
 {
 	return skeletonType >= 0 && skeletonType < MAX_SKELETON_TYPES && gLoadedSkeletonsList[skeletonType] != nil;

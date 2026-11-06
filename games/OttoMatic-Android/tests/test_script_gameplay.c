@@ -21,6 +21,11 @@ uint32_t gScore;
 OGLSetupOutputType* gGameViewInfoPtr;
 OGLVector3D gRecentTerrainNormal;
 float** gMapYCoords;
+Byte** gMapSplitMode;
+int gTerrainTileWidth, gTerrainTileDepth;
+FenceDefType* gFenceList;
+int gNumFences;
+float PangeaScript_NativeFenceHeight(int type) { return type == 0 ? 100 : 0; }
 int gTerrainUnitWidth;
 int gTerrainUnitDepth;
 ObjNode* gFirstNodePtr;
@@ -34,9 +39,23 @@ static int nativeActionCalls;
 static PangeaScriptObjectHandle operationTarget;
 static ObjNode* operationNativeTarget;
 static int registeredContacts;
+static char registeredObjectType[96];
+static char registeredDefinitionId[96];
+static PangeaScriptWeaponHitResult weaponHitResult;
+static int destroyEvents;
 static bool heldNeeds[NUM_CONTROL_NEEDS];
 static bool pressedNeeds[NUM_CONTROL_NEEDS];
 static bool scriptControlledRules;
+static const PangeaScriptCustomObjectDefinition* activeCustomDefinition;
+static int nativeEnemyDeletes;
+static int meleeHurtCalls;
+
+static Boolean CaptureMeleeDamage(ObjNode* target, float damage)
+{
+	meleeHurtCalls++;
+	target->Health -= damage;
+	return false;
+}
 
 bool PangeaScript_RulesAreScriptControlled(void) { return scriptControlledRules; }
 
@@ -71,19 +90,42 @@ bool PangeaScript_ObjectIsScriptControlled(PangeaScriptObjectHandle handle)
 PangeaScriptStatus PangeaScript_RegisterObject(const PangeaScriptObjectRegistration* registration,
 	PangeaScriptObjectHandle* handle)
 {
-	*handle = (PangeaScriptObjectHandle){++registeredContacts, 1};
+	ObjNode* node = registration->nativeObject;
+	snprintf(registeredObjectType, sizeof(registeredObjectType), "%s", registration->objectType);
+	snprintf(registeredDefinitionId, sizeof(registeredDefinitionId), "%s",
+		registration->definitionId ? registration->definitionId : "");
+	*handle = node->ScriptObjectID > 0
+		? (PangeaScriptObjectHandle){node->ScriptObjectID, node->ScriptObjectGeneration}
+		: (PangeaScriptObjectHandle){++registeredContacts, 1};
 	return PANGEA_SCRIPT_OK;
 }
+PangeaScriptStatus PangeaScript_CallWeaponHitHook(const PangeaScriptWeaponHitContext* context,
+	PangeaScriptWeaponHitResult* result)
+{
+	*result = weaponHitResult;
+	return PANGEA_SCRIPT_OK;
+}
+void SetObjectCollisionBounds(ObjNode* node, short top, short bottom, short left,
+	short right, short front, short back) {}
 void UpdateObjectTransforms(ObjNode* node) {}
 void MorphToSkeletonAnim(SkeletonObjDataType* skeleton, long animation, float speed) {}
 void SetSkeletonAnim(SkeletonObjDataType* skeleton, long animation) {}
 void SetPlayerStandAnim(ObjNode* node, float speed) {}
-const PangeaScriptCustomObjectDefinition* PangeaScript_GetCustomObjectDefinition(const char* id) { return NULL; }
+const PangeaScriptCustomObjectDefinition* PangeaScript_GetCustomObjectDefinition(const char* id)
+{
+	return activeCustomDefinition && strcmp(id, activeCustomDefinition->id) == 0
+		? activeCustomDefinition : NULL;
+}
 const char* PangeaScript_GetLastError(void) { return ""; }
 bool PangeaScript_UnregisterObject(PangeaScriptObjectHandle handle) { return true; }
 PangeaScriptStatus PangeaScript_ApplyObjectLifecycle(PangeaScriptObjectHandle handle,
-	const PangeaScriptFrameContext* frame, PangeaScriptObjectLifecycle lifecycle) { return PANGEA_SCRIPT_OK; }
+	const PangeaScriptFrameContext* frame, PangeaScriptObjectLifecycle lifecycle)
+{
+	if (lifecycle == PANGEA_SCRIPT_OBJECT_DESTROY) destroyEvents++;
+	return PANGEA_SCRIPT_OK;
+}
 void DeleteObject(ObjNode* node) {}
+void DeleteEnemy(ObjNode* node) { nativeEnemyDeletes++; }
 void FindCoordOnJoint(ObjNode* node, long joint, const OGLPoint3D* offset, OGLPoint3D* output)
 {
 	*output = node->Coord;
@@ -118,8 +160,62 @@ void MovePowerup(ObjNode* node) {}
 static void OriginalPickupMove(ObjNode* node) {}
 #include "../src/Scripting/ScriptPickupState.inc"
 
+static bool CountWorldTriangles(const PangeaScriptTriangle* triangle, void* context)
+{
+	int* counts = context;
+	assert(triangle->surface == PANGEA_SCRIPT_SURFACE_TERRAIN || triangle->surface == PANGEA_SCRIPT_SURFACE_FENCE);
+	counts[triangle->surface]++;
+	if (triangle->surface == PANGEA_SCRIPT_SURFACE_TERRAIN)
+		for (int i = 0; i < 3; i++) assert(triangle->vertices[i].y == 20);
+	return true;
+}
+
+static bool StopWorldTraversal(const PangeaScriptTriangle* triangle, void* context)
+{
+	(void)triangle; (void)context;
+	return false;
+}
+
+static void TestNativeWorldGeometry(void)
+{
+	float heights[2][2] = {{20,20},{20,20}};
+	float* rows[] = {heights[0],heights[1]};
+	Byte split[1] = {SPLIT_BACKWARD};
+	Byte* splits[] = {split};
+	gMapYCoords = rows; gMapSplitMode = splits;
+	gTerrainTileWidth = gTerrainTileDepth = 1;
+	OGLPoint3D nubs[] = {{10,20,10},{20,20,20}};
+	FenceDefType fence = {.type = 0, .numNubs = 2, .nubList = nubs};
+	gFenceList = &fence; gNumFences = 1;
+	PangeaScriptBounds bounds = {.min = {0,-100,0},.max = {100,200,100}};
+	int counts[4] = {0};
+	assert(ScriptVisitWorldGeometry(&bounds,PANGEA_SCRIPT_SURFACE_NONE,CountWorldTriangles,counts));
+	assert(counts[PANGEA_SCRIPT_SURFACE_TERRAIN] == 2 && counts[PANGEA_SCRIPT_SURFACE_FENCE] == 2);
+	assert(!ScriptVisitWorldGeometry(&bounds,PANGEA_SCRIPT_SURFACE_TERRAIN,StopWorldTraversal,NULL));
+	memset(counts,0,sizeof(counts));
+	bounds.min.x = 1000; bounds.max.x = 1100;
+	assert(ScriptVisitWorldGeometry(&bounds,PANGEA_SCRIPT_SURFACE_NONE,CountWorldTriangles,counts));
+	assert(counts[PANGEA_SCRIPT_SURFACE_TERRAIN] == 0 && counts[PANGEA_SCRIPT_SURFACE_FENCE] == 0);
+	gMapYCoords = NULL; gMapSplitMode = NULL; gFenceList = NULL; gNumFences = 0;
+}
+
 int main(void)
 {
+	TestNativeWorldGeometry();
+	SkeletonDefType animationDefinition = {.NumAnims = 3};
+	SkeletonObjDataType animationState = {.skeletonDefinition = &animationDefinition};
+	ObjNode animatedObject = {.Skeleton = &animationState};
+	assert(OttoObjectSetAnimation(&animatedObject, 2, 1.0f, 0.25f));
+	assert(animationState.AnimSpeed == 1.0f);
+	assert(!OttoObjectSetAnimation(&animatedObject, 3, 2.0f, 0.0f));
+	assert(!OttoObjectSetAnimation(&animatedObject, -1, 2.0f, 0.25f));
+	assert(!OttoObjectSetAnimation(&animatedObject, 0, NAN, 0.0f));
+	assert(!OttoObjectSetAnimation(&animatedObject, 0, -1.0f, 0.0f));
+	assert(!OttoObjectSetAnimation(&animatedObject, 0, 2.0f, INFINITY));
+	assert(!OttoObjectSetAnimation(&animatedObject, 0, 2.0f, 0x1p-149f));
+	assert(animationState.AnimSpeed == 1.0f);
+	animationState.skeletonDefinition = NULL;
+	assert(!OttoObjectSetAnimation(&animatedObject, 0, 1.0f, 0.0f));
 	ObjNode node = {0};
 	ObjNode pickupState = {.MoveCall = OriginalPickupMove, .CType = CTYPE_POWERUP | CTYPE_MISC | CTYPE_BLOBPOW};
 	SaveScriptPickup(&pickupState);
@@ -255,7 +351,27 @@ int main(void)
 	assert(OttoScript_UsesControllerOverride(&contact));
 	contact.ScriptDefinitionID[0] = 'x';
 	assert(!OttoScript_UsesControllerOverride(&contact));
+	PangeaScriptCustomObjectDefinition nativeVariant = {.id = "x", .visualKind = PANGEA_SCRIPT_VISUAL_NATIVE_ACTOR};
+	activeCustomDefinition = &nativeVariant;
+	assert(OttoScript_UsesControllerOverride(&contact));
+	contact.NativeEnemy = true;
+	OttoScript_DeleteObject(&contact);
+	assert(nativeEnemyDeletes == 1);
+	nativeVariant.visualKind = PANGEA_SCRIPT_VISUAL_CUSTOM_SKELETON;
+	assert(!OttoScript_UsesControllerOverride(&contact));
+	OttoScript_DeleteObject(&contact);
+	assert(nativeEnemyDeletes == 2);
+	activeCustomDefinition = NULL;
+	contact.CType = 0;
+	OttoScript_DeleteObject(&contact);
+	assert(nativeEnemyDeletes == 3);
 	contact.ScriptDefinitionID[0] = 0;
+	OttoScript_DeleteObject(&contact);
+	assert(nativeEnemyDeletes == 4);
+	contact.NativeEnemy = false;
+	contact.CType = CTYPE_ENEMY;
+	OttoScript_DeleteObject(&contact);
+	assert(nativeEnemyDeletes == 4);
 	contact.ScriptObjectGeneration = 2;
 	assert(!OttoScript_UsesControllerOverride(&contact));
 	contact.ScriptObjectGeneration = 1;
@@ -337,5 +453,84 @@ int main(void)
 	assert(gLevelCompleted && gLevelCompletedCoolDownTimer == 4);
 	assert(OttoScript_RecordNativeRescue(HUMAN_TYPE_FARMER));
 	assert(gNumHumansRescuedOfType[HUMAN_TYPE_FARMER] == 4);
+	ObjNode customSkeleton = {0};
+	OttoScript_RegisterObjectNode(&customSkeleton, "ottomatic.corn", PANGEA_SCRIPT_CAPABILITY_FULL, NULL, 0);
+	int originalHandle = customSkeleton.ScriptObjectID;
+	unsigned int originalGeneration = customSkeleton.ScriptObjectGeneration;
+	snprintf(customSkeleton.ScriptDefinitionID, sizeof(customSkeleton.ScriptDefinitionID), "custom.enemy");
+	const char* customTags[] = {"customObject"};
+	OttoScript_RegisterObjectNode(&customSkeleton, "custom.enemy", PANGEA_SCRIPT_CAPABILITY_FULL, customTags, 1);
+	assert(strcmp(registeredObjectType, "custom.enemy") == 0);
+	assert(strcmp(registeredDefinitionId, "custom.enemy") == 0);
+	assert(customSkeleton.ScriptObjectID == originalHandle);
+	assert(customSkeleton.ScriptObjectGeneration == originalGeneration);
+	PangeaScriptCustomObjectDefinition enemyDefinition = {.collisionPreset = PANGEA_SCRIPT_COLLISION_ENEMY};
+	ApplyScriptedCollision(&customSkeleton, &enemyDefinition);
+	assert((customSkeleton.CType & (CTYPE_ENEMY | CTYPE_HURTME)) == (CTYPE_ENEMY | CTYPE_HURTME));
+	assert(customSkeleton.HurtCallback && customSkeleton.HitByWeaponHandler[WEAPON_TYPE_STUNPULSE]);
+	float damage;
+	Boolean destroyTarget;
+	weaponHitResult = (PangeaScriptWeaponHitResult){.hasApplyDamage = true, .applyDamage = false, .damage = 0.5f};
+	assert(!OttoScript_OnWeaponHit(NULL, &customSkeleton, 0.5f, &damage, &destroyTarget));
+	assert(customSkeleton.Health == 1.0f);
+	assert(!OttoScript_AllowMeleeDamage(&customSkeleton, WEAPON_TYPE_FIST, 0.2f));
+	assert(customSkeleton.Health == 1.0f);
+	ObjNode nativeMeleeTarget = {.Health = 2.0f, .HurtCallback = CaptureMeleeDamage};
+	assert(!OttoScript_AllowMeleeDamage(&nativeMeleeTarget, WEAPON_TYPE_SUPERNOVA, 1.0f));
+	assert(nativeMeleeTarget.Health == 2.0f);
+	weaponHitResult.applyDamage = true;
+	weaponHitResult.damage = 0.2f;
+	weaponHitResult.hasDamage = false;
+	assert(OttoScript_AllowMeleeDamage(&nativeMeleeTarget, WEAPON_TYPE_FIST, 0.2f));
+	assert(nativeMeleeTarget.Health == 2.0f && meleeHurtCalls == 0);
+	weaponHitResult.hasDamage = true;
+	assert(!OttoScript_AllowMeleeDamage(&nativeMeleeTarget, WEAPON_TYPE_FIST, 0.2f));
+	assert(nativeMeleeTarget.Health == 1.8f && meleeHurtCalls == 1);
+	nativeMeleeTarget.Health = 2.0f;
+	meleeHurtCalls = 0;
+	weaponHitResult.damage = 0.0f;
+	assert(!OttoScript_AllowMeleeDamage(&nativeMeleeTarget, WEAPON_TYPE_FIST, 0.2f));
+	assert(!OttoScript_AllowMeleeDamage(&nativeMeleeTarget, WEAPON_TYPE_SUPERNOVA, 1.0f));
+	assert(nativeMeleeTarget.Health == 2.0f && meleeHurtCalls == 0);
+	weaponHitResult.damage = 0.125f;
+	assert(!OttoScript_AllowMeleeDamage(&nativeMeleeTarget, WEAPON_TYPE_FIST, 0.2f));
+	assert(nativeMeleeTarget.Health == 1.875f && meleeHurtCalls == 1);
+	assert(!OttoScript_AllowMeleeDamage(&nativeMeleeTarget, WEAPON_TYPE_SUPERNOVA, 1.0f));
+	assert(nativeMeleeTarget.Health == 1.75f && meleeHurtCalls == 2);
+	weaponHitResult.damage = 1.0f;
+	weaponHitResult.hasDamage = false;
+	assert(OttoScript_AllowMeleeDamage(&nativeMeleeTarget, WEAPON_TYPE_SUPERNOVA, 1.0f));
+	assert(nativeMeleeTarget.Health == 1.75f && meleeHurtCalls == 2);
+	weaponHitResult.damage = 0.5f;
+	ObjNode destroyedCustomEnemy = {.CType = CTYPE_ENEMY};
+	int countedDeletesBeforeMelee = nativeEnemyDeletes;
+	weaponHitResult.destroyTarget = true;
+	assert(!OttoScript_AllowMeleeDamage(&destroyedCustomEnemy, WEAPON_TYPE_SUPERNOVA, 1.0f));
+	assert(nativeEnemyDeletes == countedDeletesBeforeMelee);
+	weaponHitResult.destroyTarget = false;
+	assert(OttoScript_OnWeaponHit(NULL, &customSkeleton, 0.5f, &damage, &destroyTarget));
+	assert(customSkeleton.Health == 0.5f && !customSkeleton.ScriptDeleteRequested);
+	assert(!HurtScriptedEnemy(&customSkeleton, NAN) && customSkeleton.Health == 0.5f);
+	TerrainItemEntryType placement = {0};
+	customSkeleton.TerrainItemPtr = &placement;
+	int previousDestroyEvents = destroyEvents;
+	ObjNode weapon = {.Damage = 0.5f};
+	assert(customSkeleton.HitByWeaponHandler[WEAPON_TYPE_STUNPULSE](&weapon, &customSkeleton, NULL, NULL));
+	assert(customSkeleton.Health == 0.0f && customSkeleton.ScriptDeleteRequested && customSkeleton.CType == 0);
+	assert(destroyEvents == previousDestroyEvents + 1 && customSkeleton.ScriptStreamOutSent);
+	assert(!HurtScriptedEnemy(&customSkeleton, 1.0f) && destroyEvents == previousDestroyEvents + 1);
+	ObjNode platform = {.CType = CTYPE_MPLATFORM};
+	gCoord = (OGLPoint3D){12, 18, 24};
+	UpdateScriptedPlatformVelocity(&platform, (OGLPoint3D){10, 14, 18}, 0.5f);
+	assert(platform.Delta.x == 4 && platform.Delta.y == 8 && platform.Delta.z == 12);
+	UpdateScriptedPlatformVelocity(&platform, gCoord, 0.5f);
+	assert(platform.Delta.x == 0 && platform.Delta.y == 0 && platform.Delta.z == 0);
+	UpdateScriptedPlatformVelocity(&platform, (OGLPoint3D){0}, 0.0f);
+	assert(platform.Delta.x == 0 && platform.Delta.y == 0 && platform.Delta.z == 0);
+	ObjNode pickup = {0};
+	PangeaScriptCustomObjectDefinition pickupDefinition = {.collisionPreset = PANGEA_SCRIPT_COLLISION_PICKUP};
+	ApplyScriptedCollision(&pickup, &pickupDefinition);
+	assert(pickup.CType == CTYPE_TRIGGER && pickup.CBits == CBITS_ALWAYSTRIGGER);
+	assert(pickup.Kind == TRIGTYPE_SCRIPTED && pickup.TriggerSides == ALL_SOLID_SIDES);
 	return 0;
 }

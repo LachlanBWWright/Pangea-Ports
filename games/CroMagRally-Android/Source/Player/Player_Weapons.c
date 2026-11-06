@@ -408,6 +408,9 @@ float	fps = gFramesPerSecondFrac;
 		DoSimplePointCollision(&gCoord, CTYPE_MISC|CTYPE_PLAYER, (ObjNode *)theNode->WhoThrew))
 	{
 		MakeBombExplosion(theNode, gCoord.x, gCoord.z, &gDelta);
+#ifdef PANGEA_ENABLE_SCRIPTING
+		CroMagScript_OnProjectileImpact(theNode,&gCoord,1.0f);
+#endif
 		DeleteObject(theNode);
 		return;
 	}
@@ -1061,6 +1064,9 @@ float		dist;
 				if ((gCoord.y <= GetTerrainY(gCoord.x, gCoord.z)) || DoSimplePointCollision(&gCoord, CTYPE_MISC|CTYPE_PLAYER, car))
 				{
 					ExplodeRomanCandle(theNode, &gCoord);
+#ifdef PANGEA_ENABLE_SCRIPTING
+					CroMagScript_OnProjectileImpact(theNode,&gCoord,1.0f);
+#endif
 					DeleteObject(theNode);
 					return;
 				}
@@ -1390,6 +1396,9 @@ short			targetP;
 	{
 boom:
 		ExplodeBottleRocket(theNode, &gCoord);
+#ifdef PANGEA_ENABLE_SCRIPTING
+		CroMagScript_OnProjectileImpact(theNode,&gCoord,1.0f);
+#endif
 		DeleteObject(theNode);
 		return;
 	}
@@ -1704,6 +1713,9 @@ OGLPoint3D		bubblePt;
 	{
 boom:
 		ExplodeTorpedo(theNode, &gCoord);
+#ifdef PANGEA_ENABLE_SCRIPTING
+		CroMagScript_OnProjectileImpact(theNode,&gCoord,1.0f);
+#endif
 		DeleteObject(theNode);
 		return;
 	}

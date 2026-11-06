@@ -49,7 +49,7 @@ Boolean AddEnemy_Spider(ObjectEntryType *itemPtr)
 {
 register	ObjNode		*newObj;
 
-	if (gNumEnemies >= (MAX_ENEMIES*2))				// check # enemies
+	if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemies >= (MAX_ENEMIES*2))
 		return(false);
 
 	newObj = MakeNewShape(GroupNum_Spider,ObjType_Spider,SPIDER_SUB_CRAWL,

@@ -353,7 +353,6 @@ Boolean			flag;
 			int remappedType = Bugdom2Script_RemapTerrainItemType(gLevelNum, type);
 			if (Bugdom2Script_OnTerrainItem(&itemPtr[i], gLevelNum, type, remappedType, x, z))
 			{
-				itemPtr[i].flags |= ITEM_FLAGS_INUSE;
 				continue;
 			}
 			type = remappedType;
@@ -410,6 +409,11 @@ Boolean Bugdom2SpawnTerrainItem(int type, TerrainItemEntryType* itemPtr, float x
 	gActiveItemModelGroup = previousModelGroup;
 #endif
 	return result;
+}
+
+int Bugdom2HasNativeConstructor(int type)
+{
+	return !IsTunnelLevel() && type>=0 && type<=MAX_ITEM_NUM && gTerrainItemAddRoutines[type]!=NilAdd;
 }
 
 

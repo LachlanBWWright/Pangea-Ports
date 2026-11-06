@@ -145,6 +145,8 @@ struct ObjNode
 	Boolean			ScriptActiveStateInitialized;
 	Boolean			ScriptActive;
 	char			ScriptDefinitionID[96];
+	float			ScriptHealth;
+	Boolean			ScriptHealthInitialized;
 	Boolean			ScriptDeleteRequested;
 	Boolean			ScriptStreamOutSent;
 	Boolean			ScriptAnimationCompletionSent;
@@ -217,7 +219,8 @@ struct PlayerSaveType
 	short		lives;
 	Byte		currentWeaponType;
 	Byte		scene,area;
-	short		numEnemies,numBunnies;
+	int			numEnemies;
+	short		numBunnies;
 	short		myX,myY;
 	short		nodeStackFront;						// copy of NodeStackFront
 	short		numObjects;							// # objects in list

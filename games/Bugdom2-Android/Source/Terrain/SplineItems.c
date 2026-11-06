@@ -168,7 +168,6 @@ void PrimeSplines(void)
 			}
 			if (Bugdom2Script_OnSplineItem(itemPtr, gLevelNum, s))
 			{
-				itemPtr->flags |= ITEM_FLAGS_INUSE;
 				continue;
 			}
 #endif
@@ -431,6 +430,13 @@ ObjNode	*theNode;
 		theNode = gSplineObjectList[i];
 		if (theNode)
 		{
+#ifdef PANGEA_ENABLE_SCRIPTING
+			if (theNode->ScriptDeleteRequested)
+			{
+				DeleteObject(theNode);
+				continue;
+			}
+#endif
 			if (theNode->SplineMoveCall)
 			{
 #ifdef PANGEA_ENABLE_SCRIPTING

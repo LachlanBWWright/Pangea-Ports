@@ -1,4 +1,5 @@
 #pragma once
+int BillyHasNativeConstructor(int type);
 
 #ifdef PANGEA_ENABLE_SCRIPTING
 

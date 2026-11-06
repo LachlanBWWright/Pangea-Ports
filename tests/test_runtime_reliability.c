@@ -5,6 +5,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __EMSCRIPTEN__
+#include <emscripten/emscripten.h>
+#endif
 
 static int gNativeCalls;
 
@@ -164,6 +167,94 @@ static void test_finalizers_cannot_escape_budgets(PangeaScriptBackend* backend)
 	assert(gNativeCalls == 1);
 }
 
+static void test_public_first_load_is_staged(const PangeaScriptGameInfo* game)
+{
+	assert(PangeaScript_Init(game) == PANGEA_SCRIPT_OK);
+	assert(!PangeaScript_GetStatusConfigLoaded() && !PangeaScript_GetStatusBundleLoaded());
+	assert(PangeaScript_GetStatusActiveScriptPath()[0] == '\0');
+#ifdef __EMSCRIPTEN__
+	EM_ASM({ FS.mkdirTree("Data/Scripts/dist"); });
+#else
+	assert(system("mkdir -p Data/Scripts/dist") == 0);
+#endif
+	const char* path = "Data/Scripts/dist/first-load.lua";
+	FILE* file = fopen(path, "w");
+	assert(file && fputs("pangea.persistence.set('must-not-write',1,true); error('candidate failed')", file) >= 0);
+	assert(fclose(file) == 0);
+	PangeaPresentationOptions options = PangeaPresentation_DefaultOptions();
+	PangeaPresentationHandle objective;
+	assert(PangeaPresentation_Objective("first-load", "Preserve until valid", 0, 1, &options, &objective) == PANGEA_PRESENTATION_OK);
+	int nativeCalls = gNativeCalls;
+	assert(PangeaScript_SetStartupScript(path) == PANGEA_SCRIPT_RUNTIME_ERROR);
+	assert(gNativeCalls == nativeCalls && PangeaPresentation_Active(objective));
+	assert(!PangeaScript_GetStatusBundleLoaded() && PangeaScript_GetStatusActiveScriptPath()[0] == '\0');
+	assert(remove(path) == 0);
+	assert(PangeaScript_Reload() == PANGEA_SCRIPT_FILE_NOT_FOUND);
+	assert(PangeaPresentation_Active(objective));
+	file = fopen(path, "w");
+	assert(file && fputs("return {onFrame=function() end}", file) >= 0 && fclose(file) == 0);
+	assert(PangeaScript_Reload() == PANGEA_SCRIPT_OK);
+	assert(!PangeaPresentation_Active(objective));
+	assert(strcmp(PangeaScript_GetStatusActiveScriptPath(), path) == 0);
+	assert(PangeaScript_GetStatusHooksCalledCount() == 0);
+	PangeaScriptWeaponHitContext hit = {.damage = 5};
+	PangeaScriptWeaponHitResult result = {.hasDamage = true, .damage = 99};
+	assert(PangeaScript_CallWeaponHitHook(&hit, &result) == PANGEA_SCRIPT_OK);
+	assert(!result.hasDamage && result.damage == 5);
+	assert(remove(path) == 0);
+	PangeaScript_Shutdown();
+	assert(!PangeaScript_GetStatusConfigLoaded() && !PangeaScript_GetStatusBundleLoaded());
+	assert(PangeaScript_GetStatusActiveScriptPath()[0] == '\0');
+}
+
+static void test_cancelled_running_tasks_keep_their_slots(PangeaScriptBackend* backend)
+{
+	const char* endings[] = {"", "pangea.task.wait(0)", "error('cancelled parent')"};
+	char source[2048], error[1024];
+	for (size_t i = 0; i < sizeof(endings) / sizeof(endings[0]); i++)
+	{
+		snprintf(source, sizeof(source),
+			"local parent,child local completed=false return {onFrame=function(ctx) "
+			"if ctx.frameNum==1 then parent=pangea.task.start(function() "
+			"pangea.task.wait(0) assert(pangea.task.cancel(parent)) collectgarbage('collect') "
+			"child=pangea.task.start(function() pangea.task.wait(1) completed=true end) %s end) "
+			"elseif ctx.frameNum==3 then assert(child and pangea.task.isActive(child),'replacement task lost') "
+			"assert(not pangea.task.isActive(parent)) "
+			"elseif ctx.frameNum==13 then assert(completed and not pangea.task.isActive(child)) end end}", endings[i]);
+		assert(PangeaScriptBackend_Load(backend, source, error, sizeof(error)) == PANGEA_SCRIPT_OK);
+		call_frame(backend, 1, .1f);
+		PangeaScriptFrameContext frame = {.frameNum = 2, .levelTimeSeconds = .2f};
+		PangeaScriptStatus expected = i == 2 ? PANGEA_SCRIPT_RUNTIME_ERROR : PANGEA_SCRIPT_OK;
+		assert(PangeaScriptBackend_CallFrameHook(backend, &frame, error, sizeof(error)) == expected);
+		call_frame(backend, 3, .3f);
+		call_frame(backend, 13, 1.3f);
+	}
+	const char* nested =
+		"local parent,child local completed=false return {onFrame=function(ctx) "
+		"if ctx.frameNum==1 then parent=pangea.task.start(function() pangea.task.wait(0) "
+		"pangea.task.start(function() assert(pangea.task.cancel(parent)) collectgarbage('collect') "
+		"child=pangea.task.start(function() pangea.task.wait(1) completed=true end) end) end) "
+		"elseif ctx.frameNum==3 then assert(child and pangea.task.isActive(child)) "
+		"elseif ctx.frameNum==13 then assert(completed) end end}";
+	assert(PangeaScriptBackend_Load(backend, nested, error, sizeof(error)) == PANGEA_SCRIPT_OK);
+	for (unsigned int i = 1; i <= 3; i++) call_frame(backend, i, .1f * i);
+	call_frame(backend, 13, 1.3f);
+	const char* direct =
+		"local thread,parent,child local completed=false return {onFrame=function(ctx) "
+		"if ctx.frameNum==1 then parent=pangea.task.start(function() thread=coroutine.running() "
+		"pangea.task.wait(100) assert(pangea.task.cancel(parent)) collectgarbage('collect') "
+		"child=pangea.task.start(function() pangea.task.wait(1) completed=true end) end) "
+		"elseif ctx.frameNum==2 then assert(coroutine.resume(thread)) "
+		"assert(not pangea.task.isActive(parent)) "
+		"elseif ctx.frameNum==3 then assert(child and pangea.task.isActive(child)) "
+		"elseif ctx.frameNum==13 then assert(completed) end end}";
+	assert(PangeaScriptBackend_Load(backend, direct, error, sizeof(error)) == PANGEA_SCRIPT_OK);
+	for (unsigned int i = 1; i <= 3; i++) call_frame(backend, i, .1f * i);
+	call_frame(backend, 13, 1.3f);
+}
+
+#include "test_task_direct_resume.inc"
+
 int main(void)
 {
 	const char* sounds[] = {"test"};
@@ -178,8 +269,11 @@ int main(void)
 	test_context_allocation_is_protected(backend);
 	test_result_metamethod_is_protected(backend);
 	test_finalizers_cannot_escape_budgets(backend);
+	test_cancelled_running_tasks_keep_their_slots(backend);
+	test_direct_task_deadlines_and_ownership(backend);
 	PangeaScriptBackend_Destroy(backend);
 	PangeaPresentation_Reset();
+	test_public_first_load_is_staged(&game);
 	puts("Runtime reliability tests passed");
 	return 0;
 }

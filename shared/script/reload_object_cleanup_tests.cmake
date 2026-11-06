@@ -1,0 +1,8 @@
+add_executable(PangeaReloadObjectCleanupTests ../../tests/test_reload_object_cleanup.c)
+target_link_libraries(PangeaReloadObjectCleanupTests PRIVATE PangeaScript)
+target_compile_options(PangeaReloadObjectCleanupTests PRIVATE $<$<C_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Werror;-UNDEBUG>)
+if(EMSCRIPTEN)
+	target_link_options(PangeaReloadObjectCleanupTests PRIVATE "-sALLOW_MEMORY_GROWTH=1" "-sSTACK_SIZE=262144")
+endif()
+add_test(NAME PangeaReloadObjectCleanupTests COMMAND PangeaReloadObjectCleanupTests)
+set_tests_properties(PangeaReloadObjectCleanupTests PROPERTIES TIMEOUT 15)

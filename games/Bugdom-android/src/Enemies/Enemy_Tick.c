@@ -155,6 +155,9 @@ void TickGotBopped(ObjNode *enemy)
 
 Boolean KillTick(ObjNode *theNode)
 {
+#ifdef PANGEA_ENABLE_SCRIPTING
+	PangeaScript_MarkObjectDead((PangeaScriptObjectHandle){theNode->ScriptObjectID, theNode->ScriptObjectGeneration});
+#endif
 	QD3D_ExplodeGeometry(theNode, 500.0f, 0, 1, .3);
 	DeleteEnemy(theNode);
 	return(true);

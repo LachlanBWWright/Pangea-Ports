@@ -457,6 +457,9 @@ Boolean KnockKingAntOnButt(ObjNode *enemy, float dx, float dz, float damage)
 
 Boolean KillKingAnt(ObjNode *theNode)
 {	
+#ifdef PANGEA_ENABLE_SCRIPTING
+	PangeaScript_MarkObjectDead((PangeaScriptObjectHandle){theNode->ScriptObjectID, theNode->ScriptObjectGeneration});
+#endif
 
 		/* STOP SOUND */
 		

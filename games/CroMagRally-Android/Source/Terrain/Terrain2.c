@@ -329,7 +329,6 @@ Boolean			flag;
 				continue;
 			if (CroMagScript_OnTerrainItem(&itemPtr[i], gTrackNum, playerNum, originalType, (int)type, x, z))
 			{
-				itemPtr[i].flags |= ITEM_FLAGS_INUSE;
 				continue;
 			}
 		}
@@ -368,6 +367,11 @@ Boolean CroMagSpawnTerrainItem(int type, TerrainItemEntryType* itemPtr, long x, 
 		return false;
 	itemPtr->type = (uint16_t) type;
 	return gTerrainItemAddRoutines[type](itemPtr, x, z);
+}
+
+int CroMagHasNativeConstructor(int type)
+{
+	return type>=0 && type<=MAX_ITEM_NUM && gTerrainItemAddRoutines[type]!=NilAdd;
 }
 
 

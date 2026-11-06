@@ -1,10 +1,12 @@
 #pragma once
+int CroMagHasNativeConstructor(int type);
 #include <stdbool.h>
 
 #ifdef PANGEA_ENABLE_SCRIPTING
 
 #include "game.h"
 #include "pangea_script.h"
+void CroMagScript_OnProjectileImpact(ObjNode* weapon, const OGLPoint3D* point, float damage);
 
 void CroMagScript_Init(void);
 void CroMagScript_Shutdown(void);

@@ -33,8 +33,8 @@ static Boolean KillEnemy(ObjNode *theEnemy);
 /*    VARIABLES      */
 /*********************/
 
-short		gNumEnemyOfKind[NUM_ENEMY_KINDS];
-short		gNumEnemies;
+int			gNumEnemyOfKind[NUM_ENEMY_KINDS];
+int			gNumEnemies;
 
 
 /*********************  INIT ENEMY MANAGER **********************/
@@ -82,6 +82,9 @@ void DeleteEnemy(ObjNode *theEnemy)
 
 static Boolean KillEnemy(ObjNode *theEnemy)
 {
+#ifdef PANGEA_ENABLE_SCRIPTING
+	PangeaScript_MarkObjectDead((PangeaScriptObjectHandle){theEnemy->ScriptObjectID, theEnemy->ScriptObjectGeneration});
+#endif
 			/* HANDLE DEATH */
 			
 	switch(theEnemy->Kind)

@@ -141,9 +141,9 @@ Boolean AddEnemy_Ant(TerrainItemEntryType *itemPtr, long x, long z)
 ObjNode	*newObj;
 Boolean	rockThrower;
 
-	if (gNumEnemies >= MAX_ENEMIES)								// keep from getting absurd
+	if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemies >= MAX_ENEMIES)								// keep from getting absurd
 		return(false);
-	if (gNumEnemyOfKind[ENEMY_KIND_ANT] >= MAX_ANTS)
+	if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemyOfKind[ENEMY_KIND_ANT] >= MAX_ANTS)
 		return(false);
 
 
@@ -1228,6 +1228,9 @@ Boolean KnockAntOnButt(ObjNode *enemy, float dx, float dy, float dz, float damag
 
 Boolean KillAnt(ObjNode *theNode)
 {
+#ifdef PANGEA_ENABLE_SCRIPTING
+	PangeaScript_MarkObjectDead((PangeaScriptObjectHandle){theNode->ScriptObjectID, theNode->ScriptObjectGeneration});
+#endif
 	
 		/* IF ON SPLINE, DETACH */
 		

@@ -104,7 +104,7 @@ void MoveMagicHat(void)
 	{
 				/* WAITING */
 
-		if ((!(MyRandomLong()&0b1111111)) && (gNumEnemies < MAX_ENEMIES))
+		if ((!(MyRandomLong()&0b1111111)) && (!PANGEA_ENABLE_ENEMY_LIMITS || gNumEnemies < MAX_ENEMIES))
 		{
 			SwitchAnim(gThisNodePtr,SUB_HAT_SPIT);		// start to spit
 		}

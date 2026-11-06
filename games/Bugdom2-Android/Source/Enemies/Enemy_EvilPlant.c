@@ -146,10 +146,10 @@ static ObjNode *MakeEvilPlant(float x, float z)
 ObjNode	*newObj;
 int	i,j;
 
-	if (gNumEnemies >= gMaxEnemies)								// keep from getting absurd
+	if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemies >= gMaxEnemies)								// keep from getting absurd
 		return(nil);
 
-	if (gNumEnemyOfKind[ENEMY_KIND_EVILPLANT] >= MAX_EVILPLANTS)
+	if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemyOfKind[ENEMY_KIND_EVILPLANT] >= MAX_EVILPLANTS)
 		return(nil);
 
 				/*******************************/
@@ -555,6 +555,9 @@ static Boolean HurtEvilPlant(ObjNode *enemy, float damage)
 
 static void KillEvilPlant(ObjNode *enemy)
 {
+#ifdef PANGEA_ENABLE_SCRIPTING
+	PangeaScript_MarkObjectDead((PangeaScriptObjectHandle){enemy->ScriptObjectID, enemy->ScriptObjectGeneration});
+#endif
 int		i;
 
 	MorphToSkeletonAnim(enemy->Skeleton, EVILPLANT_ANIM_DEATH, 5);

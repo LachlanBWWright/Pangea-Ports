@@ -37,6 +37,13 @@ static SkeletonDefType		*gLoadedSkeletonsList[MAX_SKELETON_TYPES];
 static short	    gNumDecomposedTriMeshesInSkeleton[MAX_SKELETON_TYPES];
 MOVertexArrayData	**gLocalTriMeshesOfSkelType = nil;
 
+Boolean IsLoadedSkeletonAnimationValid(int skeletonType, int animation)
+{
+	return skeletonType >= 0 && skeletonType < MAX_SKELETON_TYPES && animation >= 0 &&
+		gLoadedSkeletonsList[skeletonType] &&
+		animation < gLoadedSkeletonsList[skeletonType]->NumAnims;
+}
+
 
 /**************** INIT SKELETON MANAGER *********************/
 

@@ -6,6 +6,11 @@ void CroMagNativePlayerCompletedRace(short playerNum);
 #undef PlayerCompletedRace
 #include <assert.h>
 #include <float.h>
+#include "directbootmode.h"
+void PangeaScript_NotifyInteraction(const char* event, int player, PangeaScriptObjectHandle object)
+{
+	(void)event; (void)player; (void)object;
+}
 
 PlayerInfoType gPlayerInfo[MAX_PLAYERS];
 short gNumTotalPlayers = 2;
@@ -41,6 +46,10 @@ static int pickupHooks;
 static int winnerDisplays;
 static int loserDisplays;
 static int clearedResults;
+static bool bridgeEnabled;
+static int unloadPhase;
+static PangeaScriptHook lastLevelHook;
+static PangeaScriptLevelContext lastLevelContext;
 
 void ClearWinLose(short playerNum) { assert(playerNum == 0); clearedResults++; }
 
@@ -111,8 +120,22 @@ void CalcVehicleSuspension(short player) { (void)player; nativePickupCalls++; }
 void SetStickyTires(short player) { (void)player; nativePickupCalls++; }
 void SetSuspensionPOW(short player) { (void)player; nativePickupCalls++; }
 
-int PangeaNetBridge_IsEnabled(void) { return 0; }
+int PangeaNetBridge_IsEnabled(void) { return bridgeEnabled; }
 void PangeaScript_SetNetworkedMode(bool enabled) { networked = enabled; }
+PangeaScriptStatus PangeaScript_CallLevelHook(PangeaScriptHook hook, const PangeaScriptLevelContext* context)
+{
+	lastLevelHook = hook;
+	lastLevelContext = *context;
+	if (hook == PANGEA_SCRIPT_HOOK_LEVEL_UNLOAD) { assert(unloadPhase == 0); unloadPhase++; }
+	return PANGEA_SCRIPT_OK;
+}
+PangeaScriptStatus PangeaScript_ApplyObjectLifecycleToAll(const PangeaScriptFrameContext* context, PangeaScriptObjectLifecycle lifecycle)
+{
+	assert(context == &gScriptFrameContext && lifecycle == PANGEA_SCRIPT_OBJECT_DESTROY && unloadPhase == 1);
+	unloadPhase++;
+	return PANGEA_SCRIPT_OK;
+}
+void PangeaScript_ResetObjects(void) { assert(unloadPhase == 2); unloadPhase++; }
 PangeaScriptStatus PangeaScript_CallFrameHook(const PangeaScriptFrameContext* context)
 {
 	lastTime = context->levelTimeSeconds;
@@ -135,6 +158,25 @@ uint16_t GetTileAttribsAtRowCol(float x, float z) { (void)x; (void)z; return 0; 
 
 int main(void)
 {
+	assert(CroMagDirectBootMode(NULL) == GAME_MODE_PRACTICE);
+	assert(CroMagDirectBootMode("practice") == GAME_MODE_PRACTICE);
+	assert(CroMagDirectBootMode("race") == GAME_MODE_MULTIPLAYERRACE);
+	assert(CroMagDirectBootMode("tag1") == GAME_MODE_TAG1);
+	assert(CroMagDirectBootMode("tag2") == GAME_MODE_TAG2);
+	assert(CroMagDirectBootMode("survival") == GAME_MODE_SURVIVAL);
+	assert(CroMagDirectBootMode("capture") == GAME_MODE_CAPTUREFLAG);
+	assert(CroMagDirectBootMode("unknown") == GAME_MODE_PRACTICE);
+	assert(CroMagDirectBootMode("race-extra") == GAME_MODE_PRACTICE);
+	const int tokenModes[] = {GAME_MODE_PRACTICE, GAME_MODE_MULTIPLAYERRACE, GAME_MODE_TAG1,
+		GAME_MODE_TAG2, GAME_MODE_SURVIVAL, GAME_MODE_CAPTUREFLAG};
+	for (unsigned int i = 0; i < sizeof(tokenModes) / sizeof(tokenModes[0]); i++)
+	{
+		gGameMode = tokenModes[i];
+		assert(!NativeItemModeCompatible(11));
+		assert(NativeItemModeCompatible(1));
+	}
+	gGameMode = GAME_MODE_TOURNAMENT;
+	assert(NativeItemModeCompatible(11));
 	ObjNode car = {0};
 	gPlayerInfo[0].objNode = &car;
 	assert(CroMagScript_SetObjectActive(&car, false));
@@ -233,6 +275,33 @@ int main(void)
 	gNetGameInProgress = true;
 	CroMagScript_OnRaceFrame(0, 5, 0.025f, 0);
 	assert(networked);
+	gNetGameInProgress = false;
+	bridgeEnabled = true;
+	assert(CroMagScript_IsNetworked());
+	assert(strcmp(CroMagScript_ModeName(), "network") == 0);
+	CroMagScript_OnRaceLoad(16);
+	assert(networked && lastLevelHook == PANGEA_SCRIPT_HOOK_LEVEL_LOAD);
+	assert(lastLevelContext.networked && strcmp(lastLevelContext.trackName, "ramps") == 0);
+	assert(gScriptSimulationTime == 0 && gScriptPreviousControlBits[0] == 0 && gScriptReleasedControlBits[0] == 0);
+	bridgeEnabled = false;
+	const int modes[] = {GAME_MODE_PRACTICE, GAME_MODE_MULTIPLAYERRACE, GAME_MODE_TAG1,
+		GAME_MODE_TAG2, GAME_MODE_SURVIVAL, GAME_MODE_CAPTUREFLAG};
+	const char* names[] = {"practice", "multiplayerRace", "tag1", "tag2", "survival", "capture"};
+	for (unsigned int i = 0; i < sizeof(modes) / sizeof(modes[0]); i++)
+	{
+		gGameMode = modes[i];
+		CroMagScript_OnRaceLoad(0);
+		assert(!networked && strcmp(lastLevelContext.mode, names[i]) == 0);
+		assert(strcmp(lastLevelContext.trackName, "desert") == 0);
+		CroMagScript_OnRaceStart(0);
+		assert(lastLevelHook == PANGEA_SCRIPT_HOOK_LEVEL_START);
+		CroMagScript_OnRaceComplete(0);
+		assert(lastLevelHook == PANGEA_SCRIPT_HOOK_LEVEL_COMPLETE);
+	}
+	assert(CroMagScript_TrackName(-1) == NULL && CroMagScript_TrackName(17) == NULL);
+	CroMagScript_OnRaceUnload(0);
+	assert(lastLevelHook == PANGEA_SCRIPT_HOOK_LEVEL_UNLOAD && unloadPhase == 3);
+	gGameMode = GAME_MODE_MULTIPLAYERRACE;
 
 	float* heightRow = NULL;
 	gMapYCoords = &heightRow;

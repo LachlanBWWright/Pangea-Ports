@@ -552,6 +552,7 @@ static PangeaScriptVisualKind parse_visual_kind(const char* value)
 	if (strcmp(value, "customDisplayGroup") == 0) return PANGEA_SCRIPT_VISUAL_CUSTOM_DISPLAY_GROUP;
 	if (strcmp(value, "nativeSkeleton") == 0) return PANGEA_SCRIPT_VISUAL_NATIVE_SKELETON;
 	if (strcmp(value, "customSkeleton") == 0) return PANGEA_SCRIPT_VISUAL_CUSTOM_SKELETON;
+	if (strcmp(value, "nativeActor") == 0) return PANGEA_SCRIPT_VISUAL_NATIVE_ACTOR;
 	return PANGEA_SCRIPT_VISUAL_NONE;
 }
 
@@ -583,6 +584,10 @@ static bool parse_custom_visual(Parser* p, PangeaScriptCustomObjectDefinition* d
 		{
 			if (!parse_string(p, definition->nativeGroup, sizeof(definition->nativeGroup))) return false;
 		}
+		else if (strcmp(key, "spawnId") == 0)
+		{
+			if (!parse_string(p, definition->nativeSpawnId, sizeof(definition->nativeSpawnId))) return false;
+		}
 		else if (strcmp(key, "modelPath") == 0)
 		{
 			if (!parse_string(p, definition->modelPath, sizeof(definition->modelPath))) return false;
@@ -609,16 +614,22 @@ static bool parse_custom_visual(Parser* p, PangeaScriptCustomObjectDefinition* d
 			while (true)
 			{
 				if (match_char(p, '}')) break;
+				if (definition->animationCount >= 16)
+				{
+					snprintf(p->errorMsg, p->errorCapacity, "Custom objects support at most 16 named animation actions");
+					return false;
+				}
 				char animationName[64];
 				int animationIndex;
-				if (!parse_string(p, animationName, sizeof(animationName)) ||
-					!match_char(p, ':') || !parse_integer(p, &animationIndex)) return false;
-				if (definition->animationCount < 16)
+				if (!parse_string(p, animationName, sizeof(animationName)))
 				{
-					int index = definition->animationCount++;
-					snprintf(definition->animationNames[index], sizeof(definition->animationNames[index]), "%s", animationName);
-					definition->animationIndices[index] = animationIndex;
+					snprintf(p->errorMsg, p->errorCapacity, "Animation action names must fit within 63 UTF-8 bytes");
+					return false;
 				}
+				if (!match_char(p, ':') || !parse_integer(p, &animationIndex)) return false;
+				int index = definition->animationCount++;
+				snprintf(definition->animationNames[index], sizeof(definition->animationNames[index]), "%s", animationName);
+				definition->animationIndices[index] = animationIndex;
 				if (match_char(p, ',')) continue;
 				if (*p->cursor != '}') return false;
 			}
@@ -719,7 +730,8 @@ static bool has_safe_custom_asset_path(const char* path, const char* prefix)
 	size_t prefixLength = strlen(prefix);
 	if (strncmp(path, prefix, prefixLength) != 0 || path[prefixLength] == '\0')
 		return false;
-	if (strstr(path + prefixLength, "..") != NULL || strchr(path + prefixLength, '\\') != NULL)
+	if (strstr(path + prefixLength, "..") != NULL || strchr(path + prefixLength, '\\') != NULL ||
+		strchr(path + prefixLength, ':') != NULL)
 		return false;
 
 	const char* segmentStart = path + prefixLength;
@@ -785,6 +797,11 @@ static bool validate_custom_object(const PangeaConfigLevel* level, int index, ch
 		return false;
 	}
 
+	if (definition->visualKind == PANGEA_SCRIPT_VISUAL_NATIVE_ACTOR && !definition->nativeSpawnId[0])
+	{
+		snprintf(errorMsg, errorCapacity, "Custom object '%s' requires a native spawnId", definition->id);
+		return false;
+	}
 	if (definition->visualKind == PANGEA_SCRIPT_VISUAL_CUSTOM_DISPLAY_GROUP)
 	{
 		if (!definition->modelPath[0] || definition->modelObject < 0)
@@ -943,10 +960,21 @@ static bool parse_custom_objects_array(Parser* p, PangeaConfigLevel* level)
 		}
 		if (!definition->id[0]) return false;
 		if (definition->visualKind == PANGEA_SCRIPT_VISUAL_CUSTOM_DISPLAY_GROUP &&
-			!has_safe_custom_asset_path(definition->modelPath, "Data/Scripts/assets/models/")) return false;
+			!has_safe_custom_asset_path(definition->modelPath, "Data/Scripts/assets/models/") &&
+			!has_safe_custom_asset_path(definition->modelPath, "Data/Scripts/assets/project/"))
+		{
+			snprintf(p->errorMsg, p->errorCapacity, "Custom model path must stay inside models or project assets");
+			return false;
+		}
 		if (definition->visualKind == PANGEA_SCRIPT_VISUAL_CUSTOM_SKELETON &&
-			(!has_safe_custom_asset_path(definition->modelPath, "Data/Scripts/assets/skeletons/") ||
-			 !has_safe_custom_asset_path(definition->skeletonPath, "Data/Scripts/assets/skeletons/"))) return false;
+			((!has_safe_custom_asset_path(definition->modelPath, "Data/Scripts/assets/skeletons/") &&
+			  !has_safe_custom_asset_path(definition->modelPath, "Data/Scripts/assets/project/")) ||
+			 (!has_safe_custom_asset_path(definition->skeletonPath, "Data/Scripts/assets/skeletons/") &&
+			  !has_safe_custom_asset_path(definition->skeletonPath, "Data/Scripts/assets/project/"))))
+		{
+			snprintf(p->errorMsg, p->errorCapacity, "Custom skeleton paths must stay inside skeletons or project assets");
+			return false;
+		}
 		level->customObjectCount++;
 		if (match_char(p, ',')) continue;
 		if (*p->cursor != ']') return false;

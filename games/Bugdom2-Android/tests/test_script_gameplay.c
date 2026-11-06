@@ -19,7 +19,8 @@ static int gTransformCalls;
 static bool gScriptRules;
 static bool gScriptController;
 static int gHeldUpdates, gDrops, gInteractions;
-Boolean IsTunnelLevel(void) { return false; }
+static Boolean gTunnelLevel;
+Boolean IsTunnelLevel(void) { return gTunnelLevel; }
 float OGLPoint3D_Distance(const OGLPoint3D* a, const OGLPoint3D* b)
 { return sqrtf((a->x-b->x)*(a->x-b->x)+(a->y-b->y)*(a->y-b->y)+(a->z-b->z)*(a->z-b->z)); }
 void UpdateHeldObject(ObjNode* player) { (void)player; gHeldUpdates++; }
@@ -288,5 +289,11 @@ int main(void)
 	assert(!gPlayerInfo.heldObject && !gPlayerInfo.ridingBall && !gCurrentCarryingMoth);
 	assert(!(pickup.StatusBits & (STATUS_BIT_NOMOVE | STATUS_BIT_NOCOLLISION)));
 	AssertUnusedOptionsRejected();
+	gTunnelLevel = true;
+	request = (PangeaScriptOperationRequest){.operation = PANGEA_SCRIPT_OP_TRANSFORM, .form = "bug"};
+	assert(Bugdom2Script_RunOperation(&request, &operationResult) == PANGEA_SCRIPT_BAD_ARGUMENT);
+	assert(!gPlayerInfo.heldObject && !gPlayerInfo.ridingBall);
+	gTunnelLevel = false;
+	assert(Bugdom2Script_RunOperation(&request, &operationResult) == PANGEA_SCRIPT_OK);
 	return 0;
 }

@@ -68,10 +68,10 @@ Boolean AddEnemy_Larva(TerrainItemEntryType *itemPtr, long x, long z)
 {
 ObjNode	*newObj;
 
-	if (gNumEnemies >= MAX_ENEMIES)								// keep from getting absurd
+	if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemies >= MAX_ENEMIES)								// keep from getting absurd
 		return(false);
 
-	if (gNumEnemyOfKind[ENEMY_KIND_LARVA] >= MAX_LARVA)			
+	if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemyOfKind[ENEMY_KIND_LARVA] >= MAX_LARVA)
 		return(false);
 
 
@@ -113,7 +113,7 @@ ObjNode *MakeLarvaEnemy(float x, float z)
 {
 ObjNode	*newObj;
 
-	if (gNumEnemyOfKind[ENEMY_KIND_LARVA] >= 5)					// only allow n
+	if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemyOfKind[ENEMY_KIND_LARVA] >= 5)					// only allow n
 		return(nil);
 
 
@@ -403,6 +403,9 @@ void LarvaGotBopped(ObjNode *enemy)
 
 Boolean KillLarva(ObjNode *theNode)
 {
+#ifdef PANGEA_ENABLE_SCRIPTING
+	PangeaScript_MarkObjectDead((PangeaScriptObjectHandle){theNode->ScriptObjectID, theNode->ScriptObjectGeneration});
+#endif
 	theNode->TerrainItemPtr = nil;				// dont ever come back
 	MorphToSkeletonAnim(theNode->Skeleton, LARVA_ANIM_DEAD, 3.0);
 	theNode->CType = CTYPE_MISC;

@@ -1,5 +1,7 @@
 #include "game.h"
 #include <assert.h>
+#include <string.h>
+#include "pangea_script.h"
 
 short gRecoveredEggs[NUM_EGG_SPECIES], gRequiredEggs[NUM_EGG_SPECIES];
 uint32_t gInfobarUpdateBits;
@@ -7,6 +9,12 @@ ObjNode* gPlayerObj;
 TQ3Point3D gMyCoord;
 float gFramesPerSecondFrac;
 static long score;
+static int delivered;
+void PangeaScript_NotifyInteraction(const char* event, int player, PangeaScriptObjectHandle object)
+{
+	(void)player; (void)object;
+	if (!strcmp(event,"delivered")) delivered++;
+}
 bool PangeaScript_RulesAreScriptControlled(void) { return true; }
 void AddToScore(long points) { score += points; }
 short PlayEffect(short effect) { (void)effect; return -1; }
@@ -55,6 +63,7 @@ int main(void)
 	assert(egg.CType == 0 && egg.TerrainItemPtr == NULL && egg.MoveCall != NULL);
 	assert(egg.Coord.x == 20 && egg.Coord.y == 30 && egg.Coord.z == 40);
 	assert(gRecoveredEggs[0] == 1 && score == EGG_POINTS);
+	assert(delivered==1);
 	assert(!DeliverEgg(&egg, &portal));
 	assert(gRecoveredEggs[0] == 1 && score == EGG_POINTS);
 	return 0;

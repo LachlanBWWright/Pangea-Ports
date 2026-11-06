@@ -599,6 +599,9 @@ TQ3Vector3D		delta;
 
 Boolean KillQueenBee(ObjNode *theNode)
 {	
+#ifdef PANGEA_ENABLE_SCRIPTING
+	PangeaScript_MarkObjectDead((PangeaScriptObjectHandle){theNode->ScriptObjectID, theNode->ScriptObjectGeneration});
+#endif
 TQ3Vector3D		delta;
 
 		/* STOP BUZZ */

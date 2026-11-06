@@ -47,6 +47,11 @@ void MikeScript_RunObjectFrame(ObjNode* object)
 {
 	assert(object == FirstNodePtr);
 	scriptCalls++;
+	if (object->ScriptDeleteRequested)
+	{
+		object->CType = INVALID_NODE_FLAG;
+		return;
+	}
 	if (deleteInScript) object->CType = INVALID_NODE_FLAG;
 	if (replaceInScript) ReplaceActor();
 }
@@ -130,5 +135,17 @@ int main(void)
 	MoveObjects();
 	assert(nativeCalls == 4 && scriptCalls == 6 && animationCalls == 5);
 	assert(actor.AllocationGeneration == 2 && actor.ScriptObjectID == 2);
+	replaceInScript = false;
+	actor.MoveCall = MoveNative;
+	actor.MoveFlag = false;
+	actor.ScriptDeleteRequested = true;
+	MoveObjects();
+	assert(actor.CType == INVALID_NODE_FLAG);
+	assert(nativeCalls == 4 && scriptCalls == 7 && animationCalls == 5);
+	actor.CType = CTYPE_MISC;
+	actor.MoveFlag = true;
+	MoveObjects();
+	assert(actor.CType == INVALID_NODE_FLAG);
+	assert(nativeCalls == 4 && scriptCalls == 8 && animationCalls == 5);
 	return 0;
 }

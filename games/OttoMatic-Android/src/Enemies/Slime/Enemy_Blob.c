@@ -81,12 +81,12 @@ Boolean AddEnemy_Blob(TerrainItemEntryType *itemPtr, long x, long z)
 {
 ObjNode	*newObj;
 
-	if (gNumEnemies >= gMaxEnemies)								// keep from getting absurd
+	if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemies >= gMaxEnemies)
 		return(false);
 
 	if (!(itemPtr->parm[3] & 1))								// see if always add
 	{
-		if (gNumEnemyOfKind[ENEMY_KIND_BLOB] >= MAX_BLOBS)
+		if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemyOfKind[ENEMY_KIND_BLOB] >= MAX_BLOBS)
 			return(false);
 	}
 
@@ -124,6 +124,7 @@ ObjNode	*newObj;
 	gNewObjectDefinition.scale 		= BLOB_SCALE;
 
 	newObj = MakeNewSkeletonObject(&gNewObjectDefinition);
+	newObj->NativeEnemy = true;
 	{
 		static const char* tags[] = {"enemy", "ai"};
 		OttoScript_RegisterObjectNode(newObj, "ottomatic.blob", PANGEA_SCRIPT_CAPABILITY_FULL, tags, 2);
@@ -556,7 +557,7 @@ float	fps = gFramesPerSecondFrac;
 
 				/* SEE IF MAKE NEW BLOB ENEMY */
 
-			if (gNumEnemyOfKind[ENEMY_KIND_BLOB] < MAX_BLOBS)
+			if (!PANGEA_ENABLE_ENEMY_LIMITS || gNumEnemyOfKind[ENEMY_KIND_BLOB] < MAX_BLOBS)
 			{
 				newBlob = MakeEnemy_Blob(gCoord.x, gCoord.z);					// make new blob enemy
 				newBlob->BlobColorType = theNode->BlobColorType;				// set correct color

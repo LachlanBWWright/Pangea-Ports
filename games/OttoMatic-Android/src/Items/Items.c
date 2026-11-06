@@ -288,7 +288,7 @@ static void MoveSprout(ObjNode *theNode)
 
 		/* TRY TO GET THE SAUCER TO COME AFTER THIS */
 
-	if (gNumEnemies < gMaxEnemies)				// dont call if there are too many enemies already
+	if (!PANGEA_ENABLE_ENEMY_LIMITS || gNumEnemies < gMaxEnemies)
 		CallAlienSaucer(theNode);
 }
 
@@ -453,7 +453,7 @@ uint32_t flags = gAutoFadeStatusBits;
 				DoFatalAlert("AddBasicPlant: bad type");
 	}
 
-	gNewObjectDefinition.group 		= MODEL_GROUP_LEVELSPECIFIC;
+	gNewObjectDefinition.group 		= GetOttoPlantModelGroup(type);
 	gNewObjectDefinition.coord.x 	= x;
 	gNewObjectDefinition.coord.z 	= z;
 	gNewObjectDefinition.coord.y 	= GetMinTerrainY(x, z, gNewObjectDefinition.group, gNewObjectDefinition.type, 1.0);		// pass bogus scale of .x since we don't want true bbox of object just some small inner area
@@ -666,7 +666,7 @@ static const short types[] =
 	BRAINBOSS_ObjType_FencePost,
 };
 
-	gNewObjectDefinition.group 		= MODEL_GROUP_LEVELSPECIFIC;
+	gNewObjectDefinition.group 		= GetOttoPostModelGroup(type);
 	gNewObjectDefinition.type 		= types[type];
 	gNewObjectDefinition.coord.x 	= x;
 	gNewObjectDefinition.coord.z 	= z;

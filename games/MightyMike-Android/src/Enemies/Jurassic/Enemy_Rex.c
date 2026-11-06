@@ -52,7 +52,7 @@ Boolean AddEnemy_Rex(ObjectEntryType *itemPtr)
 register	ObjNode		*newObj;
 
 
-	if (gNumEnemies >= MAX_ENEMIES)			// check # enemies
+	if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemies >= MAX_ENEMIES)
 		return(false);
 
 	newObj = MakeNewShape(GroupNum_Rex,ObjType_Rex,SUB_WALK_RIGHT,itemPtr->x,

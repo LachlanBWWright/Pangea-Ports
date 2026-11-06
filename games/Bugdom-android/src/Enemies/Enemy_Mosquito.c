@@ -98,7 +98,7 @@ Boolean AddEnemy_Mosquito(TerrainItemEntryType *itemPtr, long x, long z)
 {
 ObjNode	*newObj;
 
-	if (gNumEnemies >= MAX_ENEMIES)								// keep from getting absurd
+	if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemies >= MAX_ENEMIES)								// keep from getting absurd
 		return(false);
 
 				/* MAKE DEFAULT SKELETON ENEMY */
@@ -692,6 +692,9 @@ Boolean	killed = false;
 
 Boolean KillMosquito(ObjNode *theNode, float dx, float dy, float dz)
 {
+#ifdef PANGEA_ENABLE_SCRIPTING
+	PangeaScript_MarkObjectDead((PangeaScriptObjectHandle){theNode->ScriptObjectID, theNode->ScriptObjectGeneration});
+#endif
 		/* SEE IF THIS WAS SUCKING PLAYER */
 
 	if (theNode->Skeleton->AnimNum == MOSQUITO_ANIM_SUCK)

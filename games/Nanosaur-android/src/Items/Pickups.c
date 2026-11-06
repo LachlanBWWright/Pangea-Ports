@@ -144,6 +144,9 @@ Boolean DeliverEgg(ObjNode *theNode, ObjNode *portal)
 
 		whoHasMe = (ObjNode *)theNode->WhoHasPickUp;			// who has this?
 		DropItem(whoHasMe);							// if I'm carrying it, get rid of it
+#ifdef PANGEA_ENABLE_SCRIPTING
+		PangeaScript_NotifyInteraction("delivered", 0, (PangeaScriptObjectHandle){theNode->ScriptObjectID, theNode->ScriptObjectGeneration});
+#endif
 		if (portal) theNode->Coord = portal->Coord;
 		species = theNode->Kind;					// get species type
 		if (gRecoveredEggs[species] < 32767)
@@ -416,6 +419,10 @@ ObjNode				*pickedObj;
 	{
 		theNode->StatusBits |= STATUS_BIT_ISCARRYING;
 		theNode->CarriedObj = pickedObj;
+#ifdef PANGEA_ENABLE_SCRIPTING
+		if (theNode == gPlayerObj)
+			PangeaScript_NotifyInteraction("carried", 0, (PangeaScriptObjectHandle){pickedObj->ScriptObjectID, pickedObj->ScriptObjectGeneration});
+#endif
 		pickedObj->WhoHasPickUp = theNode;
 		pickedObj->HoldingLimb = limbNum;
 		pickedObj->OldCBits = pickedObj->CBits;				// keep collision settings
@@ -452,6 +459,10 @@ static const TQ3Point3D	inPoint = {0,0,0};
 		return;
 	}
 	itemObj->WhoHasPickUp = nil;									// let item know it's not being carried
+#ifdef PANGEA_ENABLE_SCRIPTING
+	if (theNode == gPlayerObj)
+		PangeaScript_NotifyInteraction("dropped", 0, (PangeaScriptObjectHandle){itemObj->ScriptObjectID, itemObj->ScriptObjectGeneration});
+#endif
 	theNode->StatusBits &= ~STATUS_BIT_ISCARRYING;					// clear carrying flag
 	theNode->CarriedObj = nil;										// clear carried obj ptr
 	itemObj->StatusBits &= ~STATUS_BIT_DONTCULL;					// let cull again

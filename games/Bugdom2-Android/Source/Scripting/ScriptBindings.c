@@ -3,6 +3,7 @@
 #include "game.h"
 #include "pangea_presentation_game.h"
 #include "ScriptBindings.h"
+#include "ScriptNativeItemResult.h"
 
 #include "splineitems.h"
 #include <stdio.h>
@@ -21,6 +22,7 @@ extern bool PangeaScript_LoadCustomSkeleton(Byte type, FSSpec* skeletonSpec, FSS
 static int GetScriptSkeletonFrame(const SkeletonObjDataType* skeleton);
 
 static void LogScriptStatus(const char* action, PangeaScriptStatus status);
+static bool ScriptSkeletonLoaded(int type) { return type>=0 && type<MAX_SKELETON_TYPES && IsSkeletonTypeLoaded((short)type); }
 static TerrainItemEntryType gScriptTerrainItems[256];
 static bool gScriptTerrainItemOccupied[256];
 static bool gScriptTerrainItemReclaimable[256];
@@ -148,11 +150,13 @@ static bool MakeDataAssetPath(const char* source, char* destination, size_t capa
 	return true;
 }
 
-static Boolean IsSafeCustomAsset(const FSSpec* spec)
+static Boolean IsSafeCustomAsset(const FSSpec* spec, bool resourceFork)
 {
 	short refNum;
 	long size;
-	if (!spec || FSpOpenDF(spec, fsRdPerm, &refNum) != noErr) return false;
+	if (!spec) return false;
+	OSErr status = resourceFork ? FSpOpenRF(spec, fsRdPerm, &refNum) : FSpOpenDF(spec, fsRdPerm, &refNum);
+	if (status != noErr) return false;
 	Boolean valid = GetEOF(refNum, &size) == noErr && size > 0 && size <= 16 * 1024 * 1024;
 	FSClose(refNum);
 	return valid;
@@ -175,7 +179,7 @@ static int GetCustomModelGroup(const char* modelPath)
 	if (!MakeDataAssetPath(modelPath, dataPath, sizeof(dataPath)) ||
 		FSMakeFSSpec(gDataSpec.vRefNum, gDataSpec.parID, dataPath, &spec) != noErr)
 		return -1;
-	if (!IsSafeCustomAsset(&spec)) return -1;
+	if (!IsSafeCustomAsset(&spec, false)) return -1;
 	for (int i = 0; i < MODEL_GROUP_SCRIPT_CUSTOM_COUNT; i++)
 	{
 		int group = MODEL_GROUP_SCRIPT_CUSTOM_BASE + i;
@@ -210,7 +214,7 @@ static int GetCustomSkeletonType(const PangeaScriptCustomObjectDefinition* defin
 	}
 	if (!MakeDataAssetPath(definition->modelPath, modelPath, sizeof(modelPath)) || !MakeDataAssetPath(definition->skeletonPath, skeletonPath, sizeof(skeletonPath))) return -1;
 	if (FSMakeFSSpec(gDataSpec.vRefNum, gDataSpec.parID, modelPath, &modelSpec) != noErr || FSMakeFSSpec(gDataSpec.vRefNum, gDataSpec.parID, skeletonPath, &skeletonSpec) != noErr) return -1;
-	if (!IsSafeCustomAsset(&modelSpec) || !IsSafeCustomAsset(&skeletonSpec)) return -1;
+	if (!IsSafeCustomAsset(&modelSpec, false) || !IsSafeCustomAsset(&skeletonSpec, true)) return -1;
 	for (int i = 0; i < SKELETON_TYPE_SCRIPT_CUSTOM_COUNT; i++)
 	{
 		int type = SKELETON_TYPE_SCRIPT_CUSTOM_BASE + i;
@@ -427,7 +431,9 @@ static bool Bugdom2Script_GetObjectAnimationFrame(void* nativeObject, int* outFr
 static bool Bugdom2Script_SetObjectAnimation(void* nativeObject, int animation, float speed, float blendSeconds)
 {
 	ObjNode* obj = (ObjNode*) nativeObject;
-	if (!obj || !obj->Skeleton || obj->CType == INVALID_NODE_FLAG || animation < 0)
+	if (!obj || !obj->Skeleton || !obj->Skeleton->skeletonDefinition || obj->CType == INVALID_NODE_FLAG ||
+		animation < 0 || animation >= obj->Skeleton->skeletonDefinition->NumAnims ||
+		!isfinite(speed) || speed < 0 || !isfinite(blendSeconds) || blendSeconds < 0)
 		return false;
 	if (blendSeconds > 0.0f)
 		MorphToSkeletonAnim(obj->Skeleton, animation, 1.0f / blendSeconds);
@@ -469,6 +475,9 @@ static bool Bugdom2Script_DeleteObject(void* nativeObject)
 	return true;
 }
 
+#define PANGEA_OBJECT_ALPHA ColorFilter.a
+#include "pangea_object_opacity.inc"
+
 static const PangeaScriptObjectOps kBugdom2PlayerObjectOps =
 {
 	.getBounds = Bugdom2Script_GetObjectBounds,
@@ -484,6 +493,9 @@ static const PangeaScriptObjectOps kBugdom2PlayerObjectOps =
 	.getHealth = Bugdom2Script_GetObjectHealth,
 	.getDamage = Bugdom2Script_GetObjectDamage,
 	.setHealth = Bugdom2Script_SetObjectHealth,
+	.setOpacity = ScriptServiceSetOpacity,
+	.getOpacity = ScriptServiceGetOpacity,
+	.getAnimationCount = ScriptServiceGetAnimationCount,
 	.setDamage = Bugdom2Script_SetObjectDamage,
 	.getCollisionEnabled = Bugdom2Script_GetObjectCollisionEnabled,
 	.setPosition = Bugdom2Script_SetObjectPosition,
@@ -754,6 +766,7 @@ Boolean Bugdom2Script_OnWeaponHit(ObjNode* weapon, ObjNode* target, float damage
 		.targetFlags = target ? target->StatusBits : 0,
 		.damage = damage,
 		.weaponId = "bugdom2.projectile",
+		.attackKind = weapon ? "projectile" : "melee",
 		.weapon = {0},
 		.target = {0},
 		.position = target ? (PangeaScriptVector3){target->Coord.x, target->Coord.y, target->Coord.z} : (PangeaScriptVector3){0},
@@ -977,14 +990,15 @@ static int ResolveDisplayGroup(const PangeaScriptCustomObjectDefinition* definit
 	return -1;
 }
 
-static int ResolveInitialAnimation(const PangeaScriptCustomObjectDefinition* definition)
+static int ResolveInitialAnimation(const PangeaScriptCustomObjectDefinition* definition, int skeletonType)
 {
+	int animation = -1;
 	if (definition->initialAnimationName[0] == '\0')
-		return definition->initialAnimation;
-	for (int i = 0; i < definition->animationCount; i++)
+		animation = definition->initialAnimation;
+	for (int i = 0; definition->initialAnimationName[0] && i < definition->animationCount; i++)
 		if (strcmp(definition->animationNames[i], definition->initialAnimationName) == 0)
-			return definition->animationIndices[i];
-	return -1;
+			animation = definition->animationIndices[i];
+	return animation >= 0 && animation < GetSkeletonAnimationCount(skeletonType) ? animation : -1;
 }
 
 static ObjNode* MakeScriptedVisual(const PangeaScriptCustomObjectDefinition* definition, float x, float y, float z)
@@ -1005,9 +1019,9 @@ static ObjNode* MakeScriptedVisual(const PangeaScriptCustomObjectDefinition* def
 	}
 	if (definition->visualKind == PANGEA_SCRIPT_VISUAL_NATIVE_SKELETON || definition->visualKind == PANGEA_SCRIPT_VISUAL_CUSTOM_SKELETON)
 	{
-		int animation = ResolveInitialAnimation(definition);
 		int skeletonType = definition->visualKind == PANGEA_SCRIPT_VISUAL_CUSTOM_SKELETON ? GetCustomSkeletonType(definition) : definition->skeletonType;
-		if (skeletonType < 0 || skeletonType >= MAX_SKELETON_TYPES || animation < 0 || !IsSkeletonTypeLoaded(skeletonType))
+		int animation = ResolveInitialAnimation(definition, skeletonType);
+		if (animation < 0)
 			return nil;
 		objectDefinition = (NewObjectDefinitionType){
 			.type = skeletonType, .animNum = animation, .coord = {x, y, z},
@@ -1049,6 +1063,14 @@ void Bugdom2Script_OnAnimationEvent(ObjNode* obj, int eventValue)
 	}
 }
 
+static Boolean ScriptedEnemyHurt(ObjNode* target, float damage)
+{
+	Boolean destroy=false;
+	(void)Bugdom2Script_OnWeaponHit(NULL,target,damage,&damage,&destroy);
+	if (destroy && target->CType!=INVALID_NODE_FLAG) { DeleteObject(target); return true; }
+	return false;
+}
+
 static void ApplyScriptedCollision(ObjNode* object, const PangeaScriptCustomObjectDefinition* definition)
 {
 	PangeaScriptCollisionPreset preset = definition->collisionPreset;
@@ -1065,7 +1087,10 @@ static void ApplyScriptedCollision(ObjNode* object, const PangeaScriptCustomObje
 	SetObjectCollisionBounds(object, halfHeight, -halfHeight, -halfWidth, halfWidth, halfDepth, -halfDepth);
 	object->CBits = CBITS_ALLSOLID;
 	if (preset == PANGEA_SCRIPT_COLLISION_ENEMY)
+	{
 		object->CType = CTYPE_ENEMY | CTYPE_MISC;
+		object->HurtCallback=ScriptedEnemyHurt;
+	}
 	else if (preset == PANGEA_SCRIPT_COLLISION_PICKUP)
 	{
 		object->CType = CTYPE_PICKUP | CTYPE_TRIGGER;
@@ -1076,6 +1101,8 @@ static void ApplyScriptedCollision(ObjNode* object, const PangeaScriptCustomObje
 		object->CType = CTYPE_TRIGGER;
 		object->TriggerCallback = ScriptedTriggerCallback;
 	}
+	else if (preset == PANGEA_SCRIPT_COLLISION_PLATFORM)
+		object->CType = CTYPE_MISC | CTYPE_MPLATFORM;
 	else
 		object->CType = CTYPE_MISC;
 }
@@ -1148,72 +1175,84 @@ static const PangeaScriptNativeItem kNativeItems[] =
 	},
 	{
 		.id = "bugdom2.gnome",
-		.nativeType = 5,
+		.actorRequirements = &(const PangeaScriptNativeActorRequirements){SKELETON_TYPE_GNOME,-1},
+		.nativeType = 4,
 		.category = "enemy",
 		.dependencySummary = "gnome assets, terrain, and native enemy AI",
 	},
 	{
 		.id = "bugdom2.houseFly",
+		.actorRequirements = &(const PangeaScriptNativeActorRequirements){SKELETON_TYPE_HOUSEFLY,-1},
 		.nativeType = 10,
 		.category = "enemy",
 		.dependencySummary = "house-fly assets, terrain, and native enemy AI",
 	},
 	{
 		.id = "bugdom2.evilPlant",
+		.actorRequirements = &(const PangeaScriptNativeActorRequirements){SKELETON_TYPE_EVILPLANT,-1},
 		.nativeType = 12,
 		.category = "enemy",
 		.dependencySummary = "evil-plant assets, terrain, and native enemy AI",
 	},
 	{
 		.id = "bugdom2.chipmunk",
+		.actorRequirements = &(const PangeaScriptNativeActorRequirements){SKELETON_TYPE_CHIPMUNK,-1},
 		.nativeType = 19,
 		.category = "enemy",
 		.dependencySummary = "chipmunk assets, terrain, and native enemy AI",
 	},
 	{
 		.id = "bugdom2.flea",
+		.actorRequirements = &(const PangeaScriptNativeActorRequirements){SKELETON_TYPE_FLEA,-1},
 		.nativeType = 38,
 		.category = "enemy",
 		.dependencySummary = "flea assets, terrain, and native enemy AI",
 	},
 	{
 		.id = "bugdom2.tick",
+		.actorRequirements = &(const PangeaScriptNativeActorRequirements){SKELETON_TYPE_TICK,-1},
 		.nativeType = 39,
 		.category = "enemy",
 		.dependencySummary = "tick assets, terrain, and native enemy AI",
 	},
 	{
 		.id = "bugdom2.toySoldier",
+		.actorRequirements = &(const PangeaScriptNativeActorRequirements){SKELETON_TYPE_TOYSOLDIER,-1},
 		.nativeType = 43,
 		.category = "enemy",
 		.dependencySummary = "toy-soldier assets, terrain, and native enemy AI",
 	},
 	{
 		.id = "bugdom2.otto",
+		.actorRequirements = &(const PangeaScriptNativeActorRequirements){SKELETON_TYPE_OTTO,-1},
 		.nativeType = 45,
 		.category = "enemy",
 		.dependencySummary = "Otto assets, terrain, and native enemy AI",
 	},
 	{
 		.id = "bugdom2.dragonfly",
+		.actorRequirements = &(const PangeaScriptNativeActorRequirements){SKELETON_TYPE_DRAGONFLY,-1},
 		.nativeType = 52,
 		.category = "enemy",
 		.dependencySummary = "dragonfly assets, terrain, and native enemy AI",
 	},
 	{
 		.id = "bugdom2.frog",
+		.actorRequirements = &(const PangeaScriptNativeActorRequirements){SKELETON_TYPE_FROG,-1},
 		.nativeType = 54,
 		.category = "enemy",
 		.dependencySummary = "frog assets, terrain, and native enemy AI",
 	},
 	{
 		.id = "bugdom2.moth",
+		.actorRequirements = &(const PangeaScriptNativeActorRequirements){SKELETON_TYPE_MOTH,-1},
 		.nativeType = 60,
 		.category = "enemy",
 		.dependencySummary = "moth assets, terrain, and native enemy AI",
 	},
 	{
 		.id = "bugdom2.computerBug",
+		.actorRequirements = &(const PangeaScriptNativeActorRequirements){SKELETON_TYPE_COMPUTERBUG,-1},
 		.nativeType = 61,
 		.category = "enemy",
 		.dependencySummary = "computer-bug assets, terrain, and native enemy AI",
@@ -1317,16 +1356,21 @@ static void LogScriptStatus(const char* action, PangeaScriptStatus status)
 
 static PangeaScriptStatus Bugdom2Script_SpawnNativeCallback(const char* id, float x, float y, float z, const int params[4], PangeaScriptObjectHandle* outHandle)
 {
+	if (outHandle) *outHandle = (PangeaScriptObjectHandle){0};
+	if (IsTunnelLevel())
+		return PANGEA_SCRIPT_INCOMPATIBLE_ITEM;
 	if (strcmp(id, "bugdom2.dcell") == 0)
 	{
-		if (gBG3DContainerList[GetBugdom2ItemModelGroup(PLAYROOM_ObjType_DCell)] == nil)
+		int modelGroup = GetBugdom2ItemModelGroup(PangeaScript_ResolveNativeItemType(id));
+		if (gBG3DContainerList[modelGroup] == nil ||
+			PLAYROOM_ObjType_DCell >= gNumObjectsInBG3DGroupList[modelGroup])
 		{
 			return PANGEA_SCRIPT_INCOMPATIBLE_ITEM;
 		}
 
 		ObjNode* newObj;
 		gNewObjectDefinition.genre = 0;
-		gNewObjectDefinition.group = GetBugdom2ItemModelGroup(PLAYROOM_ObjType_DCell);
+		gNewObjectDefinition.group = modelGroup;
 		gNewObjectDefinition.type = PLAYROOM_ObjType_DCell;
 		gNewObjectDefinition.scale = 1.0;
 		gNewObjectDefinition.coord.x = x;
@@ -1347,12 +1391,7 @@ static PangeaScriptStatus Bugdom2Script_SpawnNativeCallback(const char* id, floa
 
 		Bugdom2Script_RegisterObject(newObj, "bugdom2.dcell", "pickup");
 
-		if (outHandle)
-		{
-			outHandle->id = newObj->ScriptObjectID;
-			outHandle->generation = (uint32_t) newObj->ScriptObjectGeneration;
-		}
-		return PANGEA_SCRIPT_OK;
+		return Bugdom2Script_ReadNativeItemHandle(newObj, outHandle);
 	}
 
 	if (strcmp(id, "bugdom2.powerup") == 0)
@@ -1366,32 +1405,18 @@ static PangeaScriptStatus Bugdom2Script_SpawnNativeCallback(const char* id, floa
 		pow->TerrainItemPtr = NULL;
 		Bugdom2Script_RegisterObject(pow, "bugdom2.powerup", "powerup");
 
-		if (outHandle)
-		{
-			outHandle->id = pow->ScriptObjectID;
-			outHandle->generation = (uint32_t) pow->ScriptObjectGeneration;
-		}
-		return PANGEA_SCRIPT_OK;
+		return Bugdom2Script_ReadNativeItemHandle(pow, outHandle);
 	}
 
 	TerrainItemEntryType* item = AcquireScriptTerrainItem();
 	if (!item) return PANGEA_SCRIPT_RUNTIME_ERROR;
 	item->x = (uint32_t) x; item->y = (uint32_t) z;
 	for (int i = 0; i < 4; i++) item->parm[i] = (Byte) params[i];
-	if (!Bugdom2SpawnTerrainItem(PangeaScript_ResolveNativeItemType(id), item, x, z))
-	{
-		gScriptTerrainItemOccupied[item - gScriptTerrainItems] = false;
-		return PANGEA_SCRIPT_INCOMPATIBLE_ITEM;
-	}
-	for (ObjNode* node = gFirstNodePtr; node; node = node->NextNode)
-	{
-		if (node->TerrainItemPtr != item) continue;
-		Bugdom2Script_RegisterObject(node, "bugdom2.terrain-item", "terrain-item");
-		gScriptTerrainItemReclaimable[item - gScriptTerrainItems] = true;
-		if (outHandle) *outHandle = (PangeaScriptObjectHandle){node->ScriptObjectID, node->ScriptObjectGeneration};
-		break;
-	}
-	return PANGEA_SCRIPT_OK;
+	Boolean accepted = Bugdom2SpawnTerrainItem(PangeaScript_ResolveNativeItemType(id), item, x, z);
+	return Bugdom2Script_ResolveNativeItemResult(item, accepted, gFirstNodePtr,
+		Bugdom2Script_RegisterObject,
+		&gScriptTerrainItemOccupied[item - gScriptTerrainItems],
+		&gScriptTerrainItemReclaimable[item - gScriptTerrainItems], outHandle);
 }
 
 static int GetScriptPlayerCount(void) { return gPlayerInfo.objNode ? 1 : 0; }
@@ -1402,7 +1427,8 @@ EMSCRIPTEN_KEEPALIVE int Bugdom2Script_ProbeBuddyLaunchJS(void)
 	int previousCount;
 	OGLPoint3D where;
 
-	if (!gPlayerInfo.objNode)
+	if (!gInGameNow || !gPlayerInfo.objNode || IsTunnelLevel() ||
+		!IsSkeletonTypeLoaded(SKELETON_TYPE_BUDDYBUG))
 		return 0;
 	previousCount = gPlayerInfo.numBuddyBugs;
 	where = gPlayerInfo.coord;
@@ -1446,12 +1472,26 @@ static int GetScriptSkeletonFrame(const SkeletonObjDataType* skeleton)
 	return frame;
 }
 
+static PangeaScriptVector3 GetScriptPlayerAim(void)
+{
+	if (IsTunnelLevel())
+	{
+		OGLVector3D aim = gPlayerInfo.tunnelAim;
+		float length = sqrtf(aim.x * aim.x + aim.y * aim.y + aim.z * aim.z);
+		if (isfinite(length) && length > 0.00001f)
+			return (PangeaScriptVector3){aim.x / length, aim.y / length, aim.z / length};
+	}
+	float yaw = gPlayerInfo.objNode->Rot.y;
+	return (PangeaScriptVector3){-sinf(yaw), 0.0f, -cosf(yaw)};
+}
+
 static bool GetScriptPlayer(int playerNum, PangeaScriptPlayerSnapshot* outPlayer)
 {
 	PangeaScriptPlayerForm form;
 	if (playerNum != 0 || !outPlayer || !gPlayerInfo.objNode) return false;
 	*outPlayer = (PangeaScriptPlayerSnapshot){.position = {gPlayerInfo.coord.x, gPlayerInfo.coord.y, gPlayerInfo.coord.z}, .velocity = {gPlayerInfo.objNode->Delta.x, gPlayerInfo.objNode->Delta.y, gPlayerInfo.objNode->Delta.z}, .hasVelocity = true, .collisionEnabled = gPlayerInfo.objNode->CType != 0 && (gPlayerInfo.objNode->StatusBits & STATUS_BIT_NOCOLLISION) == 0, .hasCollisionEnabled = true, .health = gPlayerInfo.health, .hasHealth = true, .score = (int64_t) gScore, .hasScore = true, .lives = gPlayerInfo.lives, .hasLives = true, .keyCount = 0, .hasKeyState = true, .greenCloverCount = gPlayerInfo.numGreenClovers, .blueCloverCount = gPlayerInfo.numBlueClovers, .goldCloverCount = gPlayerInfo.numGoldClovers, .hasCollectibleState = true, .shieldActive = gPlayerInfo.shieldTimer > 0.0f, .hasShieldState = true, .invulnerable = gPlayerInfo.invincibilityTimer > 0.0f, .hasInvulnerabilityState = true, .ridingBall = gPlayerInfo.ridingBall != NULL, .hasRidingBallState = true, .miceRescued = gPlayerInfo.numMiceRescued, .miceTotal = gNumMice, .drowningMiceRescued = gNumDrowningMiceRescued, .drowningMiceRequired = gNumDrowingMiceToRescue, .hasMiceState = true, .childObjectCount = gPlayerInfo.numBuddyBugs, .hasChildObjectState = true, .active = true};
 	outPlayer->dead = gPlayerIsDead;
+	outPlayer->object = (PangeaScriptObjectHandle){gPlayerInfo.objNode->ScriptObjectID, gPlayerInfo.objNode->ScriptObjectGeneration};
 	outPlayer->hasDeathState = true;
 	outPlayer->levelComplete = gLevelCompleted;
 	outPlayer->hasLevelCompletionState = true;
@@ -1488,10 +1528,7 @@ static bool GetScriptPlayer(int playerNum, PangeaScriptPlayerSnapshot* outPlayer
 	outPlayer->hasCameraState = true;
 	outPlayer->rotation = (PangeaScriptVector3){gPlayerInfo.objNode->Rot.x, gPlayerInfo.objNode->Rot.y, gPlayerInfo.objNode->Rot.z};
 	outPlayer->hasRotation = true;
-	if (IsTunnelLevel())
-		outPlayer->aim = (PangeaScriptVector3){gPlayerInfo.tunnelAim.x, gPlayerInfo.tunnelAim.y, gPlayerInfo.tunnelAim.z};
-	else
-		outPlayer->aim = (PangeaScriptVector3){-sinf(gPlayerInfo.objNode->Rot.y), 0.0f, -cosf(gPlayerInfo.objNode->Rot.y)};
+	outPlayer->aim = GetScriptPlayerAim();
 	outPlayer->hasAimState = true;
 	if (gPlayerInfo.objNode->Skeleton)
 	{
@@ -1598,6 +1635,8 @@ void Bugdom2Script_Init(void)
 		.gameId = "Bugdom2-Android",
 		.gameName = "Bugdom 2",
 		.spawnNative = Bugdom2Script_SpawnNativeCallback,
+		.hasNativeConstructor = Bugdom2HasNativeConstructor,
+		.isSkeletonLoaded = ScriptSkeletonLoaded,
 		.spawnScripted = SpawnScriptedObject,
 		.getPlayerCount = GetScriptPlayerCount,
 		.getPlayer = GetScriptPlayer,
@@ -1796,7 +1835,9 @@ Boolean Bugdom2Script_OnTerrainItem(TerrainItemEntryType* itemPtr, int levelNum,
 
 	PangeaScriptStatus status = PangeaScript_CallTerrainItemHook(&context);
 	LogScriptStatus("onTerrainItem", status);
-	return context.handled && context.markInUse;
+	if (context.handled && context.markInUse)
+		itemPtr->flags |= ITEM_FLAGS_INUSE;
+	return context.handled;
 }
 
 Boolean Bugdom2Script_OnSplineItem(SplineItemType* itemPtr, int levelNum, int splineNum)
@@ -1823,7 +1864,9 @@ Boolean Bugdom2Script_OnSplineItem(SplineItemType* itemPtr, int levelNum, int sp
 
 	PangeaScriptStatus status = PangeaScript_CallSplineItemHook(&context);
 	LogScriptStatus("onSplineItem", status);
-	return context.handled && context.markInUse;
+	if (context.handled && context.markInUse)
+		itemPtr->flags |= ITEM_FLAGS_INUSE;
+	return context.handled;
 }
 
 Boolean Bugdom2Script_TryReplaceTerrainItem(TerrainItemEntryType* itemPtr, int itemIndex, int nativeType, float x, float z)

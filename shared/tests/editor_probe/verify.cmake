@@ -1,0 +1,12 @@
+execute_process(COMMAND "${EXECUTABLE}" --editor-data-root-version
+  RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE diagnostic)
+string(REPLACE "\r\n" "\n" output "${output}")
+if(MODE STREQUAL "enabled")
+  if(NOT status EQUAL 0 OR NOT output STREQUAL "2\n" OR NOT diagnostic STREQUAL "")
+    message(FATAL_ERROR "Enabled runtime probe failed: ${status}, ${output}, ${diagnostic}")
+  endif()
+else()
+  if(NOT status EQUAL 2 OR NOT output STREQUAL "" OR NOT diagnostic MATCHES "does not include editor Lua scripting contract version 2")
+    message(FATAL_ERROR "Disabled runtime advertised compatibility: ${status}, ${output}, ${diagnostic}")
+  endif()
+endif()

@@ -75,12 +75,12 @@ Boolean AddJawsBot(TerrainItemEntryType *itemPtr, long  x, long z)
 {
 ObjNode	*body;
 
-	if (gNumEnemies >= gMaxEnemies)								// keep from getting absurd
+	if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemies >= gMaxEnemies)
 		return(false);
 
 	if (!(itemPtr->parm[3] & 1))								// see if always add
 	{
-		if (gNumEnemyOfKind[ENEMY_KIND_JAWSBOT] >= MAX_JAWSBOTS)
+		if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemyOfKind[ENEMY_KIND_JAWSBOT] >= MAX_JAWSBOTS)
 			return(false);
 	}
 
@@ -119,6 +119,7 @@ float	q;
 	gNewObjectDefinition.rot 		= 0;
 	gNewObjectDefinition.scale 		= JAWSBOT_SCALE;
 	body = MakeNewDisplayGroupObject(&gNewObjectDefinition);
+	body->NativeEnemy = true;
 
 #ifdef PANGEA_ENABLE_SCRIPTING
 	{

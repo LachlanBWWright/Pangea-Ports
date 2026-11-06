@@ -39,7 +39,7 @@
 /*     VARIABLES      */
 /**********************/
 
-short	gNumEnemies;
+int		gNumEnemies;
 
 short	gEnemyFreezeTimer;
 

@@ -51,6 +51,7 @@ Boolean		gPlayerGotKilledFlag,gWonGameFlag;
 
 Boolean		gSkipToLevel = false;
 int			gStartLevelNum = LEVEL_NUM_0;
+int gStartupExtremeOverride = -1;
 char		gCustomTerrainFile[512] = {0};
 Boolean		gFenceCollisionsDisabled = false;
 
@@ -114,17 +115,17 @@ OSErr		iErr;
 	if (iErr)
 		DoFatalAlert("Cannot locate the Nanosaur Data folder.");
 
-	TextMesh_Init();
-
-
 			/* LOAD QD3D & QT */
 			
 	QD3D_Boot();
+	TextMesh_Init();
 
 
 			/* INIT PREFERENCES */
 
 	LoadPrefs();
+	if (gStartupExtremeOverride >= 0)
+		gGamePrefs.extreme = gStartupExtremeOverride != 0;
 
 #ifdef __EMSCRIPTEN__
 	// Fullscreen on the web requires user interaction; run windowed by default.

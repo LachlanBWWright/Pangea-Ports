@@ -1,4 +1,5 @@
 #pragma once
+#include "../../../../shared/enemy_limits.h"
 
 
 #include <SDL3/SDL.h>
@@ -157,7 +158,7 @@ extern	RenderStats				gRenderStats;
 extern	SDL_Window*				gSDLWindow;
 extern	short					gAmbientEffect;
 extern	int						gNumCollisions;
-extern	short					gNumEnemies;
+extern	int						gNumEnemies;
 extern	short					gNumItems;
 extern	short					gNumLives;
 extern	short					gNumObjectsInGroupList[MAX_3DMF_GROUPS];
@@ -167,7 +168,7 @@ extern	short					gRecoveredEggs[];
 extern	short					gWeaponInventory[];
 extern	short 					gLavaSoundChannel;
 extern	short 					gSteamSoundChannel;
-extern	signed char				gNumEnemyOfKind[];
+extern	int						gNumEnemyOfKind[];
 extern	TerrainItemEntryType*	gMasterItemList;
 extern	TerrainItemEntryType**	gTerrainItemLookupTableX;
 extern	TileAttribType*			gTileAttributes;

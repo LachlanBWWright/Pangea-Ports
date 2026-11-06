@@ -72,7 +72,7 @@ Boolean AddEnemy_ClownCar(ObjectEntryType *itemPtr)
 register	ObjNode		*newObj;
 
 
-	if (gNumEnemies >= MAX_ENEMIES)			// check # enemies
+	if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemies >= MAX_ENEMIES)
 		return(false);
 
 	newObj = MakeNewShape(GroupNum_ClownCar,ObjType_ClownCar,CLOWNCAR_SUB_DRIVE_UP,
@@ -204,7 +204,7 @@ void MakeCarClown(void)
 {
 register	ObjNode		*newObj;
 
-	if (gNumEnemies >= (MAX_ENEMIES*3/2))					// check # enemies
+	if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemies >= (MAX_ENEMIES*3/2))
 		return;
 
 	newObj = MakeNewShape(GroupNum_ClownCar,ObjType_ClownCar,CARCLOWN_SUB_WALK_UP,

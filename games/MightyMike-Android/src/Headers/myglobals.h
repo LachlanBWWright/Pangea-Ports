@@ -6,6 +6,7 @@
 
 
 #include <Pomme.h>
+#include "../../../../shared/enemy_limits.h"
 #include "equates.h"
 #include "structures.h"
 

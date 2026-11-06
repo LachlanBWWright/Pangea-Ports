@@ -118,12 +118,12 @@ ObjNode	*newObj;
 int		i;
 
 #if !VIP_ENEMIES
-	if (gNumEnemies >= gMaxEnemies)								// keep from getting absurd
+	if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemies >= gMaxEnemies)
 		return(false);
 
 	if (!(itemPtr->parm[3] & 1))								// see if always add
 	{
-		if (gNumEnemyOfKind[ENEMY_KIND_GIANTLIZARD] >= MAX_GIANTLIZARDS)
+		if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemyOfKind[ENEMY_KIND_GIANTLIZARD] >= MAX_GIANTLIZARDS)
 			return(false);
 	}
 #endif

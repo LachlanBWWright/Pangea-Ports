@@ -594,6 +594,9 @@ TerrainItemEntryType	*itemPtr;
 
 Boolean KillFireFly(ObjNode *theNode)
 {
+#ifdef PANGEA_ENABLE_SCRIPTING
+	PangeaScript_MarkObjectDead((PangeaScriptObjectHandle){theNode->ScriptObjectID, theNode->ScriptObjectGeneration});
+#endif
 	if (theNode == gCurrentChasingFireFly)				// see if this was a chaser
 		gCurrentChasingFireFly = nil;
 

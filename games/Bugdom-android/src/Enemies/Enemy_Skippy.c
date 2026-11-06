@@ -68,7 +68,7 @@ Boolean AddEnemy_Skippy(TerrainItemEntryType *itemPtr, long x, long z)
 {
 ObjNode	*newObj;
 
-	if (gNumEnemies >= MAX_ENEMIES)								// keep from getting absurd
+	if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemies >= MAX_ENEMIES)								// keep from getting absurd
 		return(false);
 
 				/* MAKE DEFAULT SKELETON ENEMY */
@@ -343,6 +343,9 @@ Boolean isVisible;
 
 Boolean KillSkippy(ObjNode *theNode)
 {
+#ifdef PANGEA_ENABLE_SCRIPTING
+	PangeaScript_MarkObjectDead((PangeaScriptObjectHandle){theNode->ScriptObjectID, theNode->ScriptObjectGeneration});
+#endif
 		/* IF ON SPLINE, DETACH */
 		
 	DetachEnemyFromSpline(theNode, MoveSkippy);

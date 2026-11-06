@@ -105,12 +105,12 @@ Boolean AddEnemy_BrainAlien(TerrainItemEntryType *itemPtr, long x, long z)
 {
 ObjNode	*newObj;
 
-	if (gNumEnemies >= gMaxEnemies)								// keep from getting absurd
+	if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemies >= gMaxEnemies)
 		return(false);
 
 	if (!(itemPtr->parm[3] & 1))								// see if always add
 	{
-		if (gNumEnemyOfKind[ENEMY_KIND_BRAINALIEN] >= MAX_BRAINALIENS)
+		if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemyOfKind[ENEMY_KIND_BRAINALIEN] >= MAX_BRAINALIENS)
 			return(false);
 	}
 
@@ -905,6 +905,9 @@ Boolean HurtBrainAlien(ObjNode *enemy, float damage)
 
 static void KillBrainAlien(ObjNode *enemy)
 {
+#ifdef PANGEA_ENABLE_SCRIPTING
+	PangeaScript_MarkObjectDead((PangeaScriptObjectHandle){enemy->ScriptObjectID, enemy->ScriptObjectGeneration});
+#endif
 OGLPoint3D	where = enemy->Coord;							// make copy of coord
 int	i;
 			/*******************************/

@@ -241,6 +241,14 @@ int numNodesToMove = 0;
 		if (node->CType == INVALID_NODE_FLAG || node->AllocationGeneration != generationsToMove[i])
 			continue;
 
+#ifdef PANGEA_ENABLE_SCRIPTING
+		if (node->ScriptDeleteRequested)
+		{
+			MikeScript_RunObjectFrame(node);
+			continue;
+		}
+#endif
+
 		if (node->MoveFlag)
 		{
 			gThisNodePtr = node;					// set current object node

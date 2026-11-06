@@ -240,7 +240,7 @@
     <button id="btn-set-level">Set Level &amp; Restart</button>
 
     <label>
-      <input type="checkbox" id="chk-fence"> Fence Collision
+      <input type="checkbox" id="chk-fence" disabled> Fence Collision
     </label>
 
     <label for="terrain-file">Override Terrain:</label>
@@ -348,6 +348,9 @@
       },
 
       onRuntimeInitialized: function() {
+        var fenceControl = document.getElementById('chk-fence');
+        fenceControl.checked = Module.ccall('BF_GetFenceCollision', 'number', [], []) === 1;
+        fenceControl.disabled = false;
         stabilizeStartupCanvasSize();
         console.log('[BillyFrontier] Runtime initialized');
         var el = document.getElementById('status-text');
@@ -502,17 +505,6 @@
       if (typeof Module.ccall === 'function') {
         Module.ccall('BF_SetFenceCollision', null, ['number'], [this.checked ? 1 : 0]);
       }
-    });
-
-    // Sync checkbox state after Module is ready
-    window.addEventListener('load', function() {
-      var checkInterval = setInterval(function() {
-        if (typeof Module.ccall === 'function') {
-          var enabled = Module.ccall('BF_GetFenceCollision', 'number', [], []);
-          document.getElementById('chk-fence').checked = (enabled === 1);
-          clearInterval(checkInterval);
-        }
-      }, 500);
     });
 
     // Upload a custom terrain .ter file into the Emscripten virtual filesystem

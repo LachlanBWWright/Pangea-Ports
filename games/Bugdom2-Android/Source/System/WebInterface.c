@@ -135,7 +135,26 @@ EMSCRIPTEN_KEEPALIVE int Bugdom2Script_ProbeCheckpointResetJS(void)
 }
 
 /************** PROBE DAMAGE SCRIPT HOOK **************/
+// Enter the real death animation and let the game loop perform checkpoint recovery.
+EMSCRIPTEN_KEEPALIVE int Bugdom2Script_ProbeDeathJS(void)
+{
+	if (!gInGameNow || !gPlayerInfo.objNode || gPlayerIsDead)
+		return 0;
+	KillPlayer(IsTunnelLevel() ? PLAYER_DEATH_TYPE_TUNNEL : PLAYER_DEATH_TYPE_FALLOVER);
+	return gPlayerIsDead ? 1 : 0;
+}
+
 // Routes a deterministic damage request through the native player damage path.
+EMSCRIPTEN_KEEPALIVE int Bugdom2Script_ProbeNativeDamageJS(float damage)
+{
+	if (!gInGameNow || !gPlayerInfo.objNode || gPlayerIsDead || !isfinite(damage) || damage <= 0)
+		return -1;
+	if (gPlayerInfo.objNode->ScriptObjectID <= 0)
+		Bugdom2Script_RegisterObject(gPlayerInfo.objNode, "bugdom2.player", "player");
+	PlayerLoseHealth(damage, PLAYER_DEATH_TYPE_FALLOVER);
+	return (int)roundf(gPlayerInfo.health * 1000.0f);
+}
+
 EMSCRIPTEN_KEEPALIVE int Bugdom2Script_ProbeDamageJS(float damage)
 {
 	float adjustedDamage = damage;

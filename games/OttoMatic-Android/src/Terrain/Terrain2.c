@@ -209,7 +209,7 @@ int GetOttoLevelSpriteGroup(int level)
 
 int GetOttoCurrentModelGroup(void)
 {
-	return GetOttoItemModelGroup(-1);
+	return GetOttoLevelModelGroup(gLevelNum);
 }
 
 
@@ -402,7 +402,6 @@ Boolean			flag;
 #ifdef PANGEA_ENABLE_SCRIPTING
 		if (OttoScript_OnTerrainItem(&itemPtr[i], gLevelNum, (int)originalType, (int)type, x, z))
 		{
-			itemPtr[i].flags |= ITEM_FLAGS_INUSE;
 			continue;
 		}
 #endif
@@ -438,6 +437,11 @@ Boolean OttoSpawnTerrainItem(int type, TerrainItemEntryType* itemPtr, long x, lo
 		return false;
 	itemPtr->type = (uint16_t) type;
 	return gTerrainItemAddRoutines[type](itemPtr, x, z);
+}
+
+int OttoHasNativeConstructor(int type)
+{
+	return type>=0 && type<=MAX_ITEM_NUM && gTerrainItemAddRoutines[type]!=NilAdd;
 }
 
 

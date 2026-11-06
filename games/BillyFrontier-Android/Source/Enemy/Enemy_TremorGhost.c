@@ -114,7 +114,7 @@ static void MoveTremorGrave(ObjNode *theNode)
 	{			
 		if (theNode->StopPoint == gStopPointNum)					// is this thing active @ this stop point?
 		{
-			if (gNumEnemyOfKind[ENEMY_KIND_TREMORGHOST] < 2)
+			if (!PANGEA_ENABLE_ENEMY_LIMITS || gNumEnemyOfKind[ENEMY_KIND_TREMORGHOST] < 2)
 			{
 				theNode->Timer -= gFramesPerSecondFrac;
 				if (theNode->Timer <= 0.0f)

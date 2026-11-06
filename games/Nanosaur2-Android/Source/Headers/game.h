@@ -1,4 +1,5 @@
 #pragma once
+#include "../../../../shared/enemy_limits.h"
 
 
 
@@ -229,7 +230,7 @@ extern	short					gNumSuperTilesDrawn;
 extern	short					gNumWaterDrawn;
 extern	short					gPrefsFolderVRefNum;
 extern	short					gVSMode;
-extern	signed char				gNumEnemyOfKind[NUM_ENEMY_KINDS];
+extern	int						gNumEnemyOfKind[NUM_ENEMY_KINDS];
 extern	uint32_t				gGameFrameNum;
 extern	uint32_t				gGlobalMaterialFlags;
 extern	uint32_t				gTerrainPolygonSizeInt;
@@ -237,6 +238,7 @@ extern	uint32_t 				gAutoFadeStatusBits;
 
 // Command-line / URL-parameter options for direct level loading
 extern	int						gCmdLevelNum;				// -1 = use menu; >=0 = jump directly to this level
+extern int gCmdPlayerCount;
 extern	char					gCmdTerrainOverridePath[512];	// if set, override terrain file for the current level
 extern	FSSpec					gCmdTerrainOverrideSpec;		// FSSpec equivalent of gCmdTerrainOverridePath
 

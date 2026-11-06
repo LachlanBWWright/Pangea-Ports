@@ -1,4 +1,5 @@
 #pragma once
+int Bugdom2HasNativeConstructor(int type);
 
 #ifdef PANGEA_ENABLE_SCRIPTING
 

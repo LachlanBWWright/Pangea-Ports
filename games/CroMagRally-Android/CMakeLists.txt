@@ -19,6 +19,8 @@ project(${GAME_TARGET}
 	VERSION ${GAME_VERSION}
 	LANGUAGES C CXX)
 
+include("${CMAKE_CURRENT_SOURCE_DIR}/../../shared/enemy_limits.cmake")
+
 option(BUILD_SDL_FROM_SOURCE "Build SDL from source" OFF)
 option(SDL_STATIC "Static link SDL" OFF)
 option(PANGEA_SAFE_ITEM_LOADING "Skip invalid native item records instead of using strict alerts" OFF)
@@ -82,7 +84,7 @@ if(EMSCRIPTEN)
 	# specified by SDL3_DIR on the command line.
 	message("Emscripten build: building SDL3 from source (static)")
 
-	if(NOT DEFINED SDL3_DIR OR NOT IS_DIRECTORY "${SDL3_DIR}")
+	if(NOT DEFINED SDL3_DIR OR NOT EXISTS "${SDL3_DIR}/CMakeLists.txt")
 		# Auto-detect SDL3 source in extern/
 		file(GLOB _sdl3_src_dirs "${CMAKE_SOURCE_DIR}/extern/SDL3-*")
 		list(LENGTH _sdl3_src_dirs _sdl3_count)
@@ -99,18 +101,15 @@ if(EMSCRIPTEN)
 		set(_sdl3_src "${SDL3_DIR}")
 	endif()
 	message("SDL3 source: ${_sdl3_src}")
+	set(SDL3_DIR "${_sdl3_src}" CACHE PATH "SDL3 source directory" FORCE)
 
 	set(SDL_STATIC ON CACHE BOOL "" FORCE)
 	set(SDL_SHARED OFF CACHE BOOL "" FORCE)
 	add_subdirectory("${_sdl3_src}" "${CMAKE_BINARY_DIR}/SDL3" EXCLUDE_FROM_ALL)
 	unset(_sdl3_src)
 
-	# SDL3's add_subdirectory creates targets in its binary dir.
-	# Point SDL3_DIR there so Pomme's find_package(SDL3) succeeds.
-	# Android/Emscripten toolchain sets CMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ONLY;
-	# set(CACHE FORCE) does NOT update the local var, so use explicit path.
-	set(SDL3_DIR "${CMAKE_BINARY_DIR}/SDL3" CACHE PATH "" FORCE)
-	list(APPEND CMAKE_FIND_ROOT_PATH "${CMAKE_BINARY_DIR}/SDL3")
+	# Reuse existing targets without replacing the SDL source path on regeneration.
+	list(PREPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 else()
 	# If SDL3_DIR wasn't specified, discover if the user put some prebuilt SDL3
 	# package in the 'extern' directory
@@ -321,7 +320,12 @@ else()
 endif()
 if(PANGEA_ENABLE_SCRIPTING)
 	target_link_libraries(${GAME_TARGET} PRIVATE PangeaScript)
+	include("${CMAKE_CURRENT_SOURCE_DIR}/../../shared/script/data_dependencies.cmake")
 endif()
+
+set(PANGEA_ITEM_HOOK_ADAPTER Source/Scripting/ScriptBindings.c)
+set(PANGEA_ITEM_HOOK_DEFINITIONS PANGEA_ITEM_HOOK_GAME=7)
+include(../../shared/script/item_interception_tests.cmake)
 
 if(PANGEA_BUILD_SCRIPT_ADAPTER_TESTS AND PANGEA_ENABLE_SCRIPTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	enable_testing()
@@ -351,6 +355,44 @@ if(PANGEA_BUILD_SCRIPT_ADAPTER_TESTS AND PANGEA_ENABLE_SCRIPTING AND CMAKE_SYSTE
 		target_link_libraries(CroMagScriptObjectDispatchTest PRIVATE SDL3::SDL3-static m)
 	endif()
 	add_test(NAME CroMagScriptObjectDispatchTest COMMAND CroMagScriptObjectDispatchTest)
+	add_executable(CroMagScriptAssetBridgeTest tests/script_asset_bridge_test.c)
+	target_compile_definitions(CroMagScriptAssetBridgeTest PRIVATE PANGEA_ENABLE_SCRIPTING=1)
+	target_include_directories(CroMagScriptAssetBridgeTest PRIVATE
+		$<TARGET_PROPERTY:${GAME_TARGET},INCLUDE_DIRECTORIES>
+		${CMAKE_SOURCE_DIR}/extern/Pomme/src)
+	target_compile_options(CroMagScriptAssetBridgeTest PRIVATE -ffunction-sections -fdata-sections -UNDEBUG)
+	target_link_options(CroMagScriptAssetBridgeTest PRIVATE -Wl,--gc-sections)
+	if(TARGET SDL3::SDL3)
+		target_link_libraries(CroMagScriptAssetBridgeTest PRIVATE SDL3::SDL3 m)
+	else()
+		target_link_libraries(CroMagScriptAssetBridgeTest PRIVATE SDL3::SDL3-static m)
+	endif()
+	add_test(NAME CroMagScriptAssetBridgeTest COMMAND CroMagScriptAssetBridgeTest)
+	add_executable(CroMagScriptCustomVisualTest tests/script_custom_visual_test.c)
+	target_compile_definitions(CroMagScriptCustomVisualTest PRIVATE PANGEA_ENABLE_SCRIPTING=1)
+	target_include_directories(CroMagScriptCustomVisualTest PRIVATE
+		$<TARGET_PROPERTY:${GAME_TARGET},INCLUDE_DIRECTORIES>
+		${CMAKE_SOURCE_DIR}/extern/Pomme/src)
+	target_compile_options(CroMagScriptCustomVisualTest PRIVATE -ffunction-sections -fdata-sections -UNDEBUG)
+	target_link_options(CroMagScriptCustomVisualTest PRIVATE -Wl,--gc-sections)
+	if(TARGET SDL3::SDL3)
+		target_link_libraries(CroMagScriptCustomVisualTest PRIVATE SDL3::SDL3 m)
+	else()
+		target_link_libraries(CroMagScriptCustomVisualTest PRIVATE SDL3::SDL3-static m)
+	endif()
+	add_test(NAME CroMagScriptCustomVisualTest COMMAND CroMagScriptCustomVisualTest)
+	add_executable(CroMagScriptNativeSpawnTest tests/script_native_spawn_test.c)
+	target_compile_definitions(CroMagScriptNativeSpawnTest PRIVATE PANGEA_ENABLE_SCRIPTING=1)
+	target_include_directories(CroMagScriptNativeSpawnTest PRIVATE
+		$<TARGET_PROPERTY:${GAME_TARGET},INCLUDE_DIRECTORIES>
+		${CMAKE_SOURCE_DIR}/extern/Pomme/src)
+	target_compile_options(CroMagScriptNativeSpawnTest PRIVATE -UNDEBUG)
+	if(TARGET SDL3::SDL3)
+		target_link_libraries(CroMagScriptNativeSpawnTest PRIVATE SDL3::SDL3 m)
+	else()
+		target_link_libraries(CroMagScriptNativeSpawnTest PRIVATE SDL3::SDL3-static m)
+	endif()
+	add_test(NAME CroMagScriptNativeSpawnTest COMMAND CroMagScriptNativeSpawnTest)
 endif()
 
 # Android-specific libraries

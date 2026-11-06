@@ -94,9 +94,9 @@ Boolean AddEnemy_WorkerBee(TerrainItemEntryType *itemPtr, long x, long z)
 {
 ObjNode	*newObj;
 
-	if (gNumEnemies >= MAX_ENEMIES)								// keep from getting absurd
+	if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemies >= MAX_ENEMIES)								// keep from getting absurd
 		return(false);
-	if (gNumEnemyOfKind[ENEMY_KIND_WORKERBEE] >= MAX_WORKERBEES)
+	if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemyOfKind[ENEMY_KIND_WORKERBEE] >= MAX_WORKERBEES)
 		return(false);
 
 		/* SEE IF KEYED ENEMY ON HIVE */
@@ -624,6 +624,9 @@ Boolean BallHitWorkerBee(ObjNode *me, ObjNode *enemy)
 
 Boolean KillWorkerBee(ObjNode *theNode)
 {
+#ifdef PANGEA_ENABLE_SCRIPTING
+	PangeaScript_MarkObjectDead((PangeaScriptObjectHandle){theNode->ScriptObjectID, theNode->ScriptObjectGeneration});
+#endif
 	
 		/* IF ON SPLINE, DETACH */
 		

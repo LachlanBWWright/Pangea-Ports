@@ -142,6 +142,12 @@ short GetVSModeForLevel(short levelNum)
 	}
 }
 
+static void ConfigureOfflineDirectLevel(short levelNum)
+{
+	gVSMode = GetVSModeForLevel(levelNum);
+	gNumPlayers = gVSMode != VS_MODE_NONE && gCmdPlayerCount == 2 ? 2 : 1;
+}
+
 #if __EMSCRIPTEN__
 static const char* Nanosaur2VSModeName(short vsMode)
 {
@@ -1592,8 +1598,7 @@ unsigned long	someLong;
 		else
 #endif
 		{
-			gNumPlayers = 1;
-			gVSMode = VS_MODE_NONE;
+			ConfigureOfflineDirectLevel(gLevelNum);
 		}
 		gPlayingFromSavedGame = false;
 		gSkipLevelIntro = true;

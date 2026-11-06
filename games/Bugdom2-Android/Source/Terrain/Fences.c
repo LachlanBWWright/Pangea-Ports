@@ -105,6 +105,8 @@ static const float gFenceHeight[NUM_FENCE_TYPES] =
 	[FENCE_TYPE_BOXFENCE]		= 800,
 };
 
+#include "../../../../shared/script/pangea_native_fence_height.inc"
+
 static const float gFenceSink[NUM_FENCE_TYPES] =
 {
 	[FENCE_TYPE_GRASS]			= FENCE_SINK_FACTOR,

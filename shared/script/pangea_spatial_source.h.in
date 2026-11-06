@@ -1,0 +1,1 @@
+static const char kPangeaSpatialSource[] = "@PANGEA_SPATIAL_SOURCE@";

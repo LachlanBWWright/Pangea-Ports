@@ -125,11 +125,12 @@ int GetBugdomItemModelGroup(int itemType)
 	return MODEL_GROUP_LEVELSPECIFIC;
 #else
 	int level = 0;
-	if (itemType >= 16 && itemType <= 25) level = 1;
-	if (itemType == 3 || itemType == 18 || (itemType >= 36 && itemType <= 44)) level = 2;
-	if ((itemType >= 26 && itemType <= 34) || (itemType >= 46 && itemType <= 49)) level = 3;
+	if (itemType == 16 || (itemType >= 19 && itemType <= 25) || itemType == 31 || itemType == 34) level = 1;
+	if (itemType == 3 || itemType == 17 || itemType == 18 || (itemType >= 36 && itemType <= 44)) level = 2;
+	if ((itemType >= 26 && itemType <= 30) || (itemType >= 45 && itemType <= 49)) level = 3;
 	if (itemType >= 50 && itemType <= 58) level = 4;
 	if (itemType >= 59 && itemType <= 63) level = 5;
+	if (itemType == 62) level = 3;
 	return MODEL_GROUP_LEVEL_BANK_BASE + level * 2;
 #endif
 }
@@ -323,7 +324,6 @@ long			realX,realZ;
 					goto skip;
 				if (BugdomScript_OnTerrainItem(itemPtr, gRealLevel, (int)type, (int)remappedType, (float)realX, (float)realZ))
 				{
-					itemPtr->flags |= ITEM_FLAGS_INUSE;
 					goto skip;
 				}
 				type = remappedType;
@@ -380,6 +380,11 @@ Boolean BugdomSpawnTerrainItem(int type, TerrainItemEntryType* itemPtr, long x, 
 		return false;
 	itemPtr->type = (uint16_t) type;
 	return gTerrainItemAddRoutines[type](itemPtr, x, z);
+}
+
+int BugdomHasNativeConstructor(int type)
+{
+	return type>=0 && type<(int)(sizeof(gTerrainItemAddRoutines)/sizeof(gTerrainItemAddRoutines[0])) && gTerrainItemAddRoutines[type]!=NilAdd;
 }
 
 /***************** IS POSITION OUT OF RANGE ******************/

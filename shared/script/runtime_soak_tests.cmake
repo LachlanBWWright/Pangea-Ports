@@ -1,0 +1,8 @@
+add_executable(PangeaRuntimeSoakTests ../../tests/test_runtime_soak.c)
+target_link_libraries(PangeaRuntimeSoakTests PRIVATE PangeaScript)
+target_compile_options(PangeaRuntimeSoakTests PRIVATE $<$<C_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Werror;-UNDEBUG>)
+if(EMSCRIPTEN)
+	target_link_options(PangeaRuntimeSoakTests PRIVATE "-sALLOW_MEMORY_GROWTH=1" "-sSTACK_SIZE=262144")
+endif()
+add_test(NAME PangeaRuntimeSoakTests COMMAND PangeaRuntimeSoakTests)
+set_tests_properties(PangeaRuntimeSoakTests PROPERTIES TIMEOUT 120)

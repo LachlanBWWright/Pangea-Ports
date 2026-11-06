@@ -32,8 +32,8 @@
 /*    VARIABLES      */
 /*********************/
 
-short		gNumEnemies;
-signed char	gNumEnemyOfKind[NUM_ENEMY_KINDS];
+int			gNumEnemies;
+int			gNumEnemyOfKind[NUM_ENEMY_KINDS];
 
 
 /*********************  INIT ENEMY MANAGER **********************/
@@ -67,6 +67,9 @@ void DeleteEnemy(ObjNode *theEnemy)
 
 static void KillEnemy(ObjNode *theEnemy)
 {
+#ifdef PANGEA_ENABLE_SCRIPTING
+	PangeaScript_MarkObjectDead((PangeaScriptObjectHandle){theEnemy->ScriptObjectID, theEnemy->ScriptObjectGeneration});
+#endif
 static const int enemyPoints[]=
 {
 	1250,			// ENEMY_KIND_REX

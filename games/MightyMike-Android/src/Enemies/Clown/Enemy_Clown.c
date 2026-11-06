@@ -74,7 +74,7 @@ register	ObjNode		*newObj;
 						/* ADD WALKING CLOWN   */
 						/***********************/
 
-			if (gNumEnemies >= MAX_ENEMIES)			// check # enemies
+			if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemies >= MAX_ENEMIES)
 				return(false);
 
 			newObj = MakeNewShape(GroupNum_Clown,ObjType_Clown,SUB_WALK_RIGHT,itemPtr->x,
@@ -93,7 +93,7 @@ register	ObjNode		*newObj;
 					/* ADD PIE THROWING CLOWN 	 */
 					/*****************************/
 
-			if (gNumEnemies >= MAX_ENEMIES)			// check # enemies
+			if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemies >= MAX_ENEMIES)
 				return(false);
 
 			newObj = MakeNewShape(GroupNum_Clown,ObjType_Clown,SUB_WALK_RIGHT,itemPtr->x,

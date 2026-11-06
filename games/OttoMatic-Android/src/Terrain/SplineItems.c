@@ -218,7 +218,6 @@ SplinePointType	*points;
 			}
 			if (OttoScript_OnSplineItem(itemPtr, gLevelNum, (int)s))
 			{
-				itemPtr->flags |= ITEM_FLAGS_INUSE;
 				continue;
 			}
 #endif

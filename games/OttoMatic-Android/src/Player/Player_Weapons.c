@@ -1018,14 +1018,14 @@ static Boolean OttoScript_ApplyWeaponHit(ObjNode *weapon, ObjNode *target)
 		return true;
 	if (destroyTarget)
 	{
-		DeleteObject(target);
+		OttoScript_DeleteObject(target);
 		return true;
 	}
 #endif
 	if (!applyDamage)
 		return false;
 #ifdef PANGEA_ENABLE_SCRIPTING
-	if (PangeaScript_ObjectIsScriptControlled((PangeaScriptObjectHandle){target->ScriptObjectID, target->ScriptObjectGeneration}))
+	if (!target->NativeEnemy && PangeaScript_ObjectIsScriptControlled((PangeaScriptObjectHandle){target->ScriptObjectID, target->ScriptObjectGeneration}))
 		return true;
 #endif
 	if (!target->HitByWeaponHandler[weapon->Kind])
@@ -1171,8 +1171,10 @@ static Boolean ProbeScriptProjectileWeapon(ObjNode *target, int weaponType, OGLP
 {
 	ObjNode *weapon = NULL;
 	float damage;
+	float savedHealth;
 	Boolean destroyTarget = false;
 	if (!target || !target->HitByWeaponHandler[weaponType]) return false;
+	savedHealth = target->Health;
 	if (weaponType == WEAPON_TYPE_STUNPULSE)
 		weapon = ShootStunPulse(gPlayerInfo.objNode, where, aim);
 	else if (weaponType == WEAPON_TYPE_FREEZE)
@@ -1187,7 +1189,7 @@ static Boolean ProbeScriptProjectileWeapon(ObjNode *target, int weaponType, OGLP
 	(void) OttoScript_OnWeaponHit(weapon, target, damage, &damage, &destroyTarget);
 	if (weapon->CType != INVALID_NODE_FLAG)
 		DeleteObject(weapon);
-	return OttoScript_GetLastWeaponHitScoreDelta() >= 0;
+	return target->CType != INVALID_NODE_FLAG && target->Health == savedHealth && OttoScript_GetLastWeaponHitScoreDelta() >= 0;
 }
 
 int OttoScript_ProbeProjectileWeaponFamiliesJS(void)
@@ -1225,6 +1227,9 @@ int OttoScript_ProbeDartWeaponJS(void)
 	ObjNode *weapon;
 	OGLPoint3D where;
 	float damage;
+	float savedRotation;
+	float savedHealth;
+	WeaponInventoryType savedInventory;
 	Boolean destroyTarget = false;
 	for (ObjNode *node = gFirstNodePtr; node; node = node->NextNode)
 	{
@@ -1236,16 +1241,21 @@ int OttoScript_ProbeDartWeaponJS(void)
 	}
 	if (!target || !gPlayerInfo.objNode) return 0;
 	where = target->Coord;
+	savedHealth = target->Health;
+	savedRotation = gPlayerInfo.objNode->Rot.y;
+	savedInventory = gPlayerInfo.weaponInventory[0];
+	gPlayerInfo.weaponInventory[0] = (WeaponInventoryType){WEAPON_TYPE_DART, 2};
 	gPlayerInfo.objNode->Rot.y = atan2f(-where.x + gPlayerInfo.coord.x, -where.z + gPlayerInfo.coord.z);
 	ThrowDart(gPlayerInfo.objNode);
+	gPlayerInfo.objNode->Rot.y = savedRotation;
+	gPlayerInfo.weaponInventory[0] = savedInventory;
 	weapon = FindScriptWeapon(WEAPON_TYPE_DART);
 	if (!weapon) return 0;
 	damage = weapon->Damage;
-	if (!OttoScript_OnWeaponHit(weapon, target, damage, &damage, &destroyTarget))
-		return 0;
+	(void) OttoScript_OnWeaponHit(weapon, target, damage, &damage, &destroyTarget);
 	if (weapon->CType != INVALID_NODE_FLAG)
 		DeleteObject(weapon);
-	return 1;
+	return target->CType != INVALID_NODE_FLAG && target->Health == savedHealth && OttoScript_GetLastWeaponHitScoreDelta() >= 0;
 }
 
 int OttoScript_ProbeSuperNovaWeaponJS(void)
@@ -1254,6 +1264,9 @@ int OttoScript_ProbeSuperNovaWeaponJS(void)
 	OGLPoint3D originalCoord;
 	OGLPoint3D probeCoord;
 	Boolean dischargeAborted;
+	WeaponInventoryType savedInventory;
+	float savedCharge;
+	float savedHealth;
 	if (!gPlayerInfo.objNode) return 0;
 	for (ObjNode *node = gFirstNodePtr; node; node = node->NextNode)
 	{
@@ -1264,20 +1277,29 @@ int OttoScript_ProbeSuperNovaWeaponJS(void)
 		}
 	}
 	if (!target) return 0;
+	if (gPlayerInfo.superNovaStatic) return 0;
 	originalCoord = target->Coord;
+	savedHealth = target->Health;
+	savedCharge = gPlayerInfo.superNovaCharge;
+	savedInventory = gPlayerInfo.weaponInventory[0];
+	gPlayerInfo.weaponInventory[0] = (WeaponInventoryType){WEAPON_TYPE_SUPERNOVA, 2};
 	probeCoord = gPlayerInfo.coord;
 	probeCoord.x += 100.0f;
 	target->Coord = probeCoord;
 	UpdateObjectTransforms(target);
-	gPlayerInfo.superNovaCharge = 1.0f;
 	StartSuperNovaCharge(gPlayerInfo.objNode);
+	ObjNode* discharge = gPlayerInfo.superNovaStatic;
+	gPlayerInfo.superNovaCharge = 1.0f;
 	dischargeAborted = DischargeSuperNova();
+	gPlayerInfo.weaponInventory[0] = savedInventory;
+	gPlayerInfo.superNovaCharge = savedCharge;
+	if (!dischargeAborted && discharge && discharge->CType != INVALID_NODE_FLAG) DeleteObject(discharge);
 	if (target->CType != INVALID_NODE_FLAG)
 	{
 		target->Coord = originalCoord;
 		UpdateObjectTransforms(target);
 	}
-	return dischargeAborted ? 0 : 1;
+	return !dischargeAborted && target->CType != INVALID_NODE_FLAG && target->Health == savedHealth && OttoScript_GetLastWeaponHitScoreDelta() >= 0;
 }
 
 #endif
@@ -1625,6 +1647,9 @@ next:
 			count++;														// also count the # discharges
 			if (gSuperNovaTargets[i].who->HitByWeaponHandler[WEAPON_TYPE_SUPERNOVA] != nil)
 			{
+#ifdef PANGEA_ENABLE_SCRIPTING
+				if (!OttoScript_AllowMeleeDamage(gSuperNovaTargets[i].who, WEAPON_TYPE_SUPERNOVA, 1.0f)) continue;
+#endif
 				gSuperNovaTargets[i].who->HitByWeaponHandler[WEAPON_TYPE_SUPERNOVA](nil, gSuperNovaTargets[i].who, nil, nil);
 			}
 		}

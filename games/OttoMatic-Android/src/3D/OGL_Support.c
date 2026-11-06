@@ -794,7 +794,7 @@ do_anaglyph:
 			gPlayerInfo.objNode && (gPlayerInfo.objNode->MPlatform)? "M": "",
 			gNumObjectNodes,
 			gNumEnemies,
-			(gMaxEnemies > 0 && gNumEnemies >= gMaxEnemies) ? " (!!!)" : "",
+			(PANGEA_ENABLE_ENEMY_LIMITS && gMaxEnemies > 0 && gNumEnemies >= gMaxEnemies) ? " (!!!)" : "",
 			gAlienSaucer ? " [+ saucer]" : "",
 #if 0
 			gNumTerrainDeformations,

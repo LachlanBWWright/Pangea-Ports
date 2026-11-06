@@ -280,7 +280,15 @@ static PangeaScriptStatus RunOperation(const PangeaScriptOperationRequest* reque
 	}
 }
 
+#define PANGEA_SCRIPT_TERRAIN_READY (gMapYCoords && gMapSplitMode)
+#define PANGEA_SCRIPT_TERRAIN_SIZE gTerrainPolygonSize
+#define PANGEA_SCRIPT_TERRAIN_HEIGHT(row,col) gMapYCoords[row][col]
+#define PANGEA_SCRIPT_TERRAIN_BACKWARD(row,col) (gMapSplitMode[row][col] == SPLIT_BACKWARD)
+#define PANGEA_SCRIPT_FENCE_NUB(fence,nub) ((PangeaScriptVector3){fence->nubList[nub].x,fence->nubList[nub].y,fence->nubList[nub].z})
+#include "pangea_native_world_geometry.inc"
+
 const PangeaScriptGameplayOps kNanosaur2ScriptGameplay = {
+	.visitGeometry = ScriptVisitWorldGeometry, .geometrySurfaces = (1u << PANGEA_SCRIPT_SURFACE_TERRAIN) | (1u << PANGEA_SCRIPT_SURFACE_FENCE),
 	.getInput = ReadInput, .sampleTerrain = SampleTerrain, .overlapBox = OverlapBox,
 	.getState = GetState, .setState = SetState, .complete = Complete,
 	.stateFields = kStateFields, .stateFieldCount = sizeof(kStateFields) / sizeof(kStateFields[0]),

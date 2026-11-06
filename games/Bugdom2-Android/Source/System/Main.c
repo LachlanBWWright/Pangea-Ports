@@ -277,6 +277,9 @@ static void PlayGame(void)
 
 	}
 
+#ifdef PANGEA_ENABLE_SCRIPTING
+	Bugdom2Script_Shutdown();
+#endif
 
 			/* DO HIGH SCORES */
 
@@ -320,9 +323,6 @@ static void PlayArea(void)
 					OGL_FadeOutScene(DrawObjects, KeepTerrainAlive);
 	}
 
-#ifdef PANGEA_ENABLE_SCRIPTING
-	Bugdom2Script_Shutdown();
-#endif
 }
 
 

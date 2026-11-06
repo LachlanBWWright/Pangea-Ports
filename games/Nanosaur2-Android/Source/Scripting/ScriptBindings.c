@@ -1,10 +1,12 @@
 #ifdef PANGEA_ENABLE_SCRIPTING
 
 #include "game.h"
+#include "ScriptAnimation.h"
 #include "pangea_presentation_game.h"
 #include "ScriptBindings.h"
 #include "ScriptEggs.h"
 #include "ScriptGeometry.h"
+#include "ScriptRules.h"
 
 #include "structs.h"
 #include "splineitems.h"
@@ -21,6 +23,13 @@
 
 
 static void LogScriptStatus(const char* action, PangeaScriptStatus status);
+static bool ScriptSkeletonLoaded(int type) { return type>=0 && type<MAX_SKELETON_TYPES && IsSkeletonTypeLoaded((short)type); }
+
+static bool ScriptModelLoaded(int group, int type)
+{
+	return group>=0 && group<MAX_BG3D_GROUPS && type>=0 && type<gNumObjectsInBG3DGroupList[group] &&
+		type<MAX_OBJECTS_IN_GROUP && gBG3DGroupList[group][type]!=nil;
+}
 static PangeaScriptFrameContext gScriptFrameContext;
 #ifdef __EMSCRIPTEN__
 extern int PangeaNet_IsEnabled(void);
@@ -163,11 +172,13 @@ static bool MakeDataAssetPath(const char* source, char* destination, size_t capa
 	return true;
 }
 
-static Boolean IsSafeCustomAsset(const FSSpec* spec)
+static Boolean IsSafeCustomAsset(const FSSpec* spec, bool resourceFork)
 {
 	short refNum;
 	long size;
-	if (!spec || FSpOpenDF(spec, fsRdPerm, &refNum) != noErr) return false;
+	if (!spec) return false;
+	OSErr status = resourceFork ? FSpOpenRF(spec, fsRdPerm, &refNum) : FSpOpenDF(spec, fsRdPerm, &refNum);
+	if (status != noErr) return false;
 	Boolean valid = GetEOF(refNum, &size) == noErr && size > 0 && size <= 16 * 1024 * 1024;
 	FSClose(refNum);
 	return valid;
@@ -190,7 +201,7 @@ static int GetCustomModelGroup(const char* modelPath)
 	if (!MakeDataAssetPath(modelPath, dataPath, sizeof(dataPath)) ||
 		FSMakeFSSpec(gDataSpec.vRefNum, gDataSpec.parID, dataPath, &spec) != noErr)
 		return -1;
-	if (!IsSafeCustomAsset(&spec)) return -1;
+	if (!IsSafeCustomAsset(&spec, false)) return -1;
 	for (int i = 0; i < MODEL_GROUP_SCRIPT_CUSTOM_COUNT; i++)
 	{
 		int group = MODEL_GROUP_SCRIPT_CUSTOM_BASE + i;
@@ -221,7 +232,7 @@ static int GetCustomSkeletonType(const PangeaScriptCustomObjectDefinition* defin
 	}
 	if (!MakeDataAssetPath(definition->modelPath, modelPath, sizeof(modelPath)) || !MakeDataAssetPath(definition->skeletonPath, skeletonPath, sizeof(skeletonPath))) return -1;
 	if (FSMakeFSSpec(gDataSpec.vRefNum, gDataSpec.parID, modelPath, &modelSpec) != noErr || FSMakeFSSpec(gDataSpec.vRefNum, gDataSpec.parID, skeletonPath, &skeletonSpec) != noErr) return -1;
-	if (!IsSafeCustomAsset(&modelSpec) || !IsSafeCustomAsset(&skeletonSpec)) return -1;
+	if (!IsSafeCustomAsset(&modelSpec, false) || !IsSafeCustomAsset(&skeletonSpec, true)) return -1;
 	for (int i = 0; i < SKELETON_TYPE_SCRIPT_CUSTOM_COUNT; i++)
 	{
 		int type = SKELETON_TYPE_SCRIPT_CUSTOM_BASE + i;
@@ -443,16 +454,7 @@ static bool Nanosaur2Script_GetObjectAnimationFrame(void* nativeObject, int* out
 
 static bool Nanosaur2Script_SetObjectAnimation(void* nativeObject, int animation, float speed, float blendSeconds)
 {
-	ObjNode* obj = (ObjNode*) nativeObject;
-	if (!obj || !obj->Skeleton || obj->CType == INVALID_NODE_FLAG || animation < 0)
-		return false;
-	if (blendSeconds > 0.0f)
-		MorphToSkeletonAnim(obj->Skeleton, animation, 1.0f / blendSeconds);
-	else
-		SetSkeletonAnim(obj->Skeleton, animation);
-	obj->Skeleton->AnimSpeed = speed;
-	obj->ScriptAnimationCompletionSent = false;
-	return true;
+	return Nanosaur2Script_ApplyAnimation(nativeObject, animation, speed, blendSeconds);
 }
 
 static bool Nanosaur2Script_SetObjectAnimationNamed(void* nativeObject, const char* animation, float speed, float blendSeconds)
@@ -498,6 +500,9 @@ static bool Nanosaur2Script_GetJointPosition(void* nativeObject, int joint, Pang
 	return true;
 }
 
+#define PANGEA_OBJECT_ALPHA ColorFilter.a
+#include "pangea_object_opacity.inc"
+
 static const PangeaScriptObjectOps kNanosaur2PlayerObjectOps =
 {
 	.getPosition = Nanosaur2Script_GetObjectPosition,
@@ -513,6 +518,9 @@ static const PangeaScriptObjectOps kNanosaur2PlayerObjectOps =
 	.getHealth = Nanosaur2Script_GetObjectHealth,
 	.getDamage = Nanosaur2Script_GetObjectDamage,
 	.setHealth = Nanosaur2Script_SetObjectHealth,
+	.setOpacity = ScriptServiceSetOpacity,
+	.getOpacity = ScriptServiceGetOpacity,
+	.getAnimationCount = ScriptServiceGetAnimationCount,
 	.setDamage = Nanosaur2Script_SetObjectDamage,
 	.setPosition = Nanosaur2Script_SetObjectPosition,
 	.setVelocity = Nanosaur2Script_SetObjectVelocity,
@@ -724,6 +732,7 @@ Boolean Nanosaur2Script_OnWeaponHit(ObjNode* weapon, ObjNode* target, float dama
 		.targetFlags = target ? target->StatusBits : 0,
 		.damage = damage,
 		.weaponId = "nanosaur2.projectile",
+		.attackKind = "projectile",
 		.weapon = {0},
 		.target = {0},
 		.position = target ? (PangeaScriptVector3){target->Coord.x, target->Coord.y, target->Coord.z} : (PangeaScriptVector3){0},
@@ -1222,7 +1231,8 @@ static ObjNode* MakeScriptedVisual(const PangeaScriptCustomObjectDefinition* def
 	{
 		int animation = ResolveInitialAnimation(definition);
 		int skeletonType = definition->visualKind == PANGEA_SCRIPT_VISUAL_CUSTOM_SKELETON ? GetCustomSkeletonType(definition) : definition->skeletonType;
-		if (skeletonType < 0 || skeletonType >= MAX_SKELETON_TYPES || animation < 0 || !IsSkeletonTypeLoaded(skeletonType))
+		if (skeletonType < 0 || skeletonType >= MAX_SKELETON_TYPES || animation < 0 ||
+			animation >= GetSkeletonAnimationCount(skeletonType))
 			return nil;
 		objectDefinition = (NewObjectDefinitionType){
 			.type = skeletonType, .animNum = animation, .coord = {x, y, z},
@@ -1268,6 +1278,16 @@ void Nanosaur2Script_OnAnimationEvent(ObjNode* obj, int eventValue)
 	}
 }
 
+static Boolean ScriptedEnemyWeaponHit(ObjNode* weapon, ObjNode* target, OGLPoint3D* point, OGLVector3D* normal)
+{
+	(void)point; (void)normal;
+	float damage=weapon ? weapon->Damage : 0;
+	Boolean destroy=false;
+	(void)Nanosaur2Script_OnWeaponHit(weapon,target,damage,&damage,&destroy);
+	if (destroy && target->CType!=INVALID_NODE_FLAG) DeleteObject(target);
+	return true;
+}
+
 static void ApplyScriptedCollision(ObjNode* object, const PangeaScriptCustomObjectDefinition* definition)
 {
 	PangeaScriptCollisionPreset preset = definition->collisionPreset;
@@ -1284,7 +1304,10 @@ static void ApplyScriptedCollision(ObjNode* object, const PangeaScriptCustomObje
 	SetObjectCollisionBounds(object, halfHeight, -halfHeight, -halfWidth, halfWidth, halfDepth, -halfDepth);
 	object->CBits = CBITS_ALLSOLID;
 	if (preset == PANGEA_SCRIPT_COLLISION_ENEMY)
-		object->CType = CTYPE_ENEMY | CTYPE_MISC;
+	{
+		object->CType = CTYPE_ENEMY | CTYPE_MISC | CTYPE_WEAPONTEST | CTYPE_AUTOTARGETWEAPON;
+		object->HitByWeaponHandler=ScriptedEnemyWeaponHit;
+	}
 	else if (preset == PANGEA_SCRIPT_COLLISION_PICKUP)
 	{
 		object->CType = CTYPE_PICKUP | CTYPE_TRIGGER;
@@ -1305,6 +1328,8 @@ static PangeaScriptStatus SpawnScriptedObject(const char* id, float x, float y, 
 	ObjNode* object;
 	if (!definition)
 		return PANGEA_SCRIPT_INCOMPATIBLE_ITEM;
+	if (!gGameViewInfoPtr || !gGameViewInfoPtr->isActive)
+		return PANGEA_SCRIPT_RUNTIME_ERROR;
 	object = MakeScriptedVisual(definition, x, y, z);
 	if (!object)
 		return PANGEA_SCRIPT_RUNTIME_ERROR;
@@ -1325,6 +1350,8 @@ static const PangeaScriptNativeItem kNativeItems[] =
 {
 	{
 		.id = "nanosaur2.egg",
+		.modelRequirements = (const PangeaScriptNativeModelRequirement[]){{MODEL_GROUP_GLOBAL,GLOBAL_ObjType_Nest,GLOBAL_ObjType_Nest},{MODEL_GROUP_GLOBAL,GLOBAL_ObjType_RedEgg,GLOBAL_ObjType_PurpleEgg},{MODEL_GROUP_GLOBAL,GLOBAL_ObjType_EggBeam,GLOBAL_ObjType_EggBeam}},
+		.modelRequirementCount = 3,
 		.nativeType = 3,
 		.category = "pickup",
 		.dependencySummary = "egg objective state, terrain, and player systems",
@@ -1337,18 +1364,24 @@ static const PangeaScriptNativeItem kNativeItems[] =
 	},
 	{
 		.id = "nanosaur2.healthPow",
+		.modelRequirements = (const PangeaScriptNativeModelRequirement[]){{MODEL_GROUP_GLOBAL,GLOBAL_ObjType_HealthPOWFrame,GLOBAL_ObjType_HealthPOWMembrane}},
+		.modelRequirementCount = 1,
 		.nativeType = 21,
 		.category = "pickup",
 		.dependencySummary = "health pickup assets, player state, and terrain systems",
 	},
 	{
 		.id = "nanosaur2.fuelPow",
+		.modelRequirements = (const PangeaScriptNativeModelRequirement[]){{MODEL_GROUP_GLOBAL,GLOBAL_ObjType_POWFrame,GLOBAL_ObjType_POWFrame},{MODEL_GROUP_GLOBAL,GLOBAL_ObjType_FuelPOWMembrane,GLOBAL_ObjType_FuelPOWMembrane}},
+		.modelRequirementCount = 2,
 		.nativeType = 22,
 		.category = "pickup",
 		.dependencySummary = "fuel pickup assets, player jetpack state, and terrain systems",
 	},
 	{
 		.id = "nanosaur2.shieldPow",
+		.modelRequirements = (const PangeaScriptNativeModelRequirement[]){{MODEL_GROUP_GLOBAL,GLOBAL_ObjType_POWFrame,GLOBAL_ObjType_POWFrame},{MODEL_GROUP_GLOBAL,GLOBAL_ObjType_ShieldPOWMembrane,GLOBAL_ObjType_ShieldPOWMembrane}},
+		.modelRequirementCount = 2,
 		.nativeType = 33,
 		.category = "pickup",
 		.dependencySummary = "shield pickup assets, player shield state, and terrain systems",
@@ -1433,6 +1466,7 @@ static bool GetScriptPlayer(int playerNum, PangeaScriptPlayerSnapshot* outPlayer
 	if (!outPlayer || playerNum < 0 || playerNum >= gNumPlayers || !gPlayerInfo[playerNum].objNode) return false;
 	*outPlayer = (PangeaScriptPlayerSnapshot){
 		.position = {gPlayerInfo[playerNum].coord.x, gPlayerInfo[playerNum].coord.y, gPlayerInfo[playerNum].coord.z},
+		.object = {gPlayerInfo[playerNum].objNode->ScriptObjectID, gPlayerInfo[playerNum].objNode->ScriptObjectGeneration},
 		.velocity = {gPlayerInfo[playerNum].objNode->Delta.x, gPlayerInfo[playerNum].objNode->Delta.y, gPlayerInfo[playerNum].objNode->Delta.z},
 		.hasVelocity = true,
 		.collisionEnabled = gPlayerInfo[playerNum].objNode->CType != 0 && (gPlayerInfo[playerNum].objNode->StatusBits & STATUS_BIT_NOCOLLISION) == 0,
@@ -1578,6 +1612,9 @@ void Nanosaur2Script_Init(void)
 		.gameId = "Nanosaur2-Android",
 		.gameName = "Nanosaur 2",
 		.spawnNative = SpawnNativeItem,
+		.hasNativeConstructor = Nanosaur2HasNativeConstructor,
+		.isSkeletonLoaded = ScriptSkeletonLoaded,
+		.isModelLoaded = ScriptModelLoaded,
 		.spawnScripted = SpawnScriptedObject,
 		.getPlayerCount = GetScriptPlayerCount,
 		.getPlayer = GetScriptPlayer,
@@ -1755,7 +1792,9 @@ Boolean Nanosaur2Script_OnTerrainItem(TerrainItemEntryType* itemPtr, int levelNu
 
 	PangeaScriptStatus status = PangeaScript_CallTerrainItemHook(&context);
 	LogScriptStatus("onTerrainItem", status);
-	return context.handled && context.markInUse;
+	if (context.handled && context.markInUse)
+		itemPtr->flags |= ITEM_FLAGS_INUSE;
+	return context.handled;
 }
 
 Boolean Nanosaur2Script_OnSplineItem(SplineItemType* itemPtr, int levelNum, int splineNum)
@@ -1785,7 +1824,9 @@ Boolean Nanosaur2Script_OnSplineItem(SplineItemType* itemPtr, int levelNum, int 
 
 	PangeaScriptStatus status = PangeaScript_CallSplineItemHook(&context);
 	LogScriptStatus("onSplineItem", status);
-	return context.handled && context.markInUse;
+	if (context.handled && context.markInUse)
+		itemPtr->flags |= ITEM_FLAGS_INUSE;
+	return context.handled;
 }
 
 Boolean Nanosaur2Script_TryReplaceTerrainItem(TerrainItemEntryType* itemPtr, int itemIndex, int nativeType, float x, float z)
@@ -2071,23 +2112,50 @@ int Nanosaur2Script_ProbeCheckpointResetJS(void)
 EMSCRIPTEN_KEEPALIVE int Nanosaur2Script_ProbeDeathRespawnJS(void)
 {
 	short savedLives;
+	short resetLives;
+	Boolean savedGameOver;
 	bool respawned;
 
 	if (!gIsInGame || !gPlayerInfo[0].objNode)
 		return 0;
 	savedLives = gPlayerInfo[0].numFreeLives;
-	if (gVSMode == VS_MODE_BATTLE && gPlayerInfo[0].numFreeLives < 2)
+	savedGameOver = gGameOver;
+	if (gVSMode != VS_MODE_RACE && gVSMode != VS_MODE_CAPTURETHEFLAG
+		&& gPlayerInfo[0].numFreeLives < 2)
 		gPlayerInfo[0].numFreeLives = 2;
 	KillPlayer(0, PLAYER_DEATH_TYPE_DEATHDIVE, NULL);
 	if (!gPlayerIsDead[0])
 	{
 		gPlayerInfo[0].numFreeLives = savedLives;
+		gGameOver = savedGameOver;
 		return 0;
 	}
+	resetLives = gPlayerInfo[0].numFreeLives;
 	ResetPlayerAtBestCheckpoint(0);
-	respawned = !gPlayerIsDead[0];
+	respawned = !gPlayerIsDead[0] && !gGameOver
+		&& gPlayerInfo[0].numFreeLives == resetLives
+			- (Nanosaur2Script_UsesNativeRules()
+				&& gVSMode != VS_MODE_RACE && gVSMode != VS_MODE_CAPTURETHEFLAG ? 1 : 0);
 	gPlayerInfo[0].numFreeLives = savedLives;
+	gGameOver = savedGameOver;
 	return respawned ? 1 : 0;
+}
+
+EMSCRIPTEN_KEEPALIVE float Nanosaur2Script_ReadPlayerCoverageJS(int playerNum, int field)
+{
+	if (!gIsInGame || playerNum < 0 || playerNum >= gNumPlayers || !gPlayerInfo[playerNum].objNode)
+		return -1;
+	switch (field)
+	{
+		case 0: return gPlayerInfo[playerNum].jetpackFuel;
+		case 1: return gPlayerInfo[playerNum].health;
+		case 2: return gPlayerInfo[playerNum].numFreeLives;
+		case 3: return gPlayerIsDead[playerNum];
+		case 4: return gPlayerInfo[playerNum].objNode->ScriptObjectID;
+		case 5: return gPlayerInfo[playerNum].objNode->ScriptObjectGeneration;
+		case 6: return gPlayerInfo[playerNum].shieldPower;
+		default: return -1;
+	}
 }
 
 #endif

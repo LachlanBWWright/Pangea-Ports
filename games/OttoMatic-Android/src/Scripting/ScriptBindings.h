@@ -1,4 +1,5 @@
 #pragma once
+int OttoHasNativeConstructor(int type);
 
 #ifdef PANGEA_ENABLE_SCRIPTING
 
@@ -28,6 +29,9 @@ int OttoScript_ProbeProjectileWeaponFamiliesJS(void);
 int OttoScript_ProbeDartWeaponJS(void);
 int OttoScript_ProbeSuperNovaWeaponJS(void);
 int OttoScript_ProbePunchWeaponJS(void);
+int OttoScript_ProbePlayerPlatformCarry(ObjNode* platform);
+int OttoScript_ProbePlayerEnemyContact(ObjNode* enemy, float damage);
+int OttoScript_ProbeCustomPlatformJS(const char* definitionId);
 int OttoScript_GetLastWeaponHitScoreDelta(void);
 Boolean OttoScript_OnSplineItem(SplineItemType* itemPtr, int levelNum, int splineNum);
 Boolean OttoScript_TryReplaceSplineItem(SplineItemType* itemPtr, int splineNum, int itemIndex);
@@ -46,11 +50,14 @@ void OttoScript_RegisterObjectNode(ObjNode* theNode, const char* objectType, Pan
 void OttoScript_UnregisterObjectNode(ObjNode* theNode);
 void OttoScript_OnObjectDeleted(ObjNode* theNode);
 void OttoScript_RunObjectFrame(ObjNode* theNode, Boolean usesGlobals);
+void OttoScript_RunNativeVariantFrame(PangeaScriptObjectHandle handle);
+void OttoScript_DeleteObject(ObjNode* node);
 void OttoScript_ApplyObjectVisualOffset(ObjNode* theNode);
 void OttoScript_OnCustomTrigger(ObjNode* triggerNode, ObjNode* whoNode, Byte sideBits);
 void OttoScript_OnAnimationEvent(ObjNode* node, int eventValue);
 Boolean OttoScript_OnDamage(ObjNode* source, float damage, int cause, float* outDamage);
 Boolean OttoScript_OnWeaponHit(ObjNode* weapon, ObjNode* target, float damage, float* outDamage, Boolean* outDestroyTarget);
+Boolean OttoScript_AllowMeleeDamage(ObjNode* target, int weaponType, float damage);
 Boolean OttoScript_OnPickupCollected(ObjNode* pickup, ObjNode* player, int pickupType, float amount, const char* pickupId);
 void OttoScript_OnDamageApplied(float damage, int cause);
 void OttoScript_OnPlayerSpawn(ObjNode* player);

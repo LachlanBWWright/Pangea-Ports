@@ -30,6 +30,7 @@ extern bool PangeaScript_LoadCustomSkeleton(Byte type, FSSpec* skeletonSpec, FSS
 static int GetScriptSkeletonFrame(const SkeletonObjDataType* skeleton);
 
 static void LogScriptStatus(const char* action, PangeaScriptStatus status);
+static bool ScriptSkeletonLoaded(int type) { return type>=0 && type<MAX_SKELETON_TYPES && IsSkeletonTypeLoaded((short)type); }
 
 static TerrainItemEntryType gScriptTerrainItems[256];
 static bool gScriptTerrainItemOccupied[256];
@@ -153,11 +154,15 @@ static const PangeaScriptCollisionCategory kBillyCollisionCategories[] =
 
 #include "ScriptGameplayState.inc"
 
+#include "ScriptWorldGeometry.inc"
+
 static const PangeaScriptGameplayOps kBillyGameplayOps =
 {
 	.getInput = GetScriptInput,
 	.sampleTerrain = SampleScriptTerrain,
 	.overlapBox = OverlapScriptBox,
+	.visitGeometry = ScriptVisitWorldGeometry,
+	.geometrySurfaces = (1u << PANGEA_SCRIPT_SURFACE_TERRAIN) | (1u << PANGEA_SCRIPT_SURFACE_FENCE),
 	.collisionCategories = kBillyCollisionCategories,
 	.collisionCategoryCount = sizeof(kBillyCollisionCategories) / sizeof(kBillyCollisionCategories[0]),
 	.getState = GetBillyState,
@@ -176,6 +181,15 @@ EMSCRIPTEN_KEEPALIVE int BillyScript_ProbeAreaCompletionJS(void)
 {
 	StartLevelCompletion(0.05f);
 	return gLevelCompleted ? 1 : 0;
+}
+
+EMSCRIPTEN_KEEPALIVE int BillyScript_ProbeStampedeDeathJS(void)
+{
+	if (!gScriptAreaActive || GetBillyAreaMode() != BILLY_AREA_MODE_STAMPEDE
+		|| !gPlayerInfo.objNode || gPlayerIsDead || gLevelCompleted)
+		return -1;
+	KillPlayer(PLAYER_DEATH_TYPE_TRAMPLED);
+	return gPlayerIsDead && gPlayerInfo.objNode->Health == 0 ? 1 : 0;
 }
 #endif
 
@@ -266,11 +280,13 @@ static bool MakeDataAssetPath(const char* source, char* destination, size_t capa
 	return true;
 }
 
-static Boolean IsSafeCustomAsset(const FSSpec* spec)
+static Boolean IsSafeCustomAsset(const FSSpec* spec, bool resourceFork)
 {
 	short refNum;
 	long size;
-	if (!spec || FSpOpenDF(spec, fsRdPerm, &refNum) != noErr) return false;
+	if (!spec) return false;
+	OSErr status = resourceFork ? FSpOpenRF(spec, fsRdPerm, &refNum) : FSpOpenDF(spec, fsRdPerm, &refNum);
+	if (status != noErr) return false;
 	Boolean valid = GetEOF(refNum, &size) == noErr && size > 0 && size <= 16 * 1024 * 1024;
 	FSClose(refNum);
 	return valid;
@@ -289,7 +305,7 @@ static int GetCustomModelGroup(const char* modelPath)
 		if (strcmp(gScriptModelCache[i].path, modelPath) == 0) return group;
 	}
 	if (!MakeDataAssetPath(modelPath, dataPath, sizeof(dataPath)) || FSMakeFSSpec(gDataSpec.vRefNum, gDataSpec.parID, dataPath, &spec) != noErr) return -1;
-	if (!IsSafeCustomAsset(&spec)) return -1;
+	if (!IsSafeCustomAsset(&spec, false)) return -1;
 	for (int i = 0; i < MODEL_GROUP_SCRIPT_CUSTOM_COUNT; i++)
 	{
 		int group = MODEL_GROUP_SCRIPT_CUSTOM_BASE + i;
@@ -321,7 +337,7 @@ static int GetCustomSkeletonType(const PangeaScriptCustomObjectDefinition* defin
 	}
 	if (!MakeDataAssetPath(definition->modelPath, modelPath, sizeof(modelPath)) || !MakeDataAssetPath(definition->skeletonPath, skeletonPath, sizeof(skeletonPath))) return -1;
 	if (FSMakeFSSpec(gDataSpec.vRefNum, gDataSpec.parID, modelPath, &modelSpec) != noErr || FSMakeFSSpec(gDataSpec.vRefNum, gDataSpec.parID, skeletonPath, &skeletonSpec) != noErr) return -1;
-	if (!IsSafeCustomAsset(&modelSpec) || !IsSafeCustomAsset(&skeletonSpec)) return -1;
+	if (!IsSafeCustomAsset(&modelSpec, false) || !IsSafeCustomAsset(&skeletonSpec, true)) return -1;
 	for (int i = 0; i < SKELETON_TYPE_SCRIPT_CUSTOM_COUNT; i++)
 	{
 		int type = SKELETON_TYPE_SCRIPT_CUSTOM_BASE + i;
@@ -637,6 +653,17 @@ static bool BillyScript_GetJointPosition(void* nativeObject, int joint, PangeaSc
 	return true;
 }
 
+#define PANGEA_OBJECT_ALPHA ColorFilter.a
+#include "pangea_object_opacity.inc"
+
+static bool BillyScript_GetObjectDead(void* nativeObject, bool* dead)
+{
+	ObjNode* node = nativeObject;
+	if (!node || !dead || node->CType == INVALID_NODE_FLAG) return false;
+	*dead = node->ScriptDefinitionID[0] ? node->Health <= 0 : node->EnemyIsDead;
+	return true;
+}
+
 static const PangeaScriptObjectOps kBillyPlayerObjectOps =
 {
 	.getPosition = BillyScript_GetObjectPosition,
@@ -652,6 +679,10 @@ static const PangeaScriptObjectOps kBillyPlayerObjectOps =
 	.getHealth = BillyScript_GetObjectHealth,
 	.getDamage = BillyScript_GetObjectDamage,
 	.setHealth = BillyScript_SetObjectHealth,
+	.setOpacity = ScriptServiceSetOpacity,
+	.getOpacity = ScriptServiceGetOpacity,
+	.getDead = BillyScript_GetObjectDead,
+	.getAnimationCount = ScriptServiceGetAnimationCount,
 	.setDamage = BillyScript_SetObjectDamage,
 	.setPosition = BillyScript_SetObjectPosition,
 	.setVelocity = BillyScript_SetObjectVelocity,
@@ -825,6 +856,7 @@ Boolean BillyScript_OnWeaponHit(ObjNode* weapon, ObjNode* target, float damage, 
 		.targetFlags = target ? target->StatusBits : 0,
 		.damage = damage,
 		.weaponId = weapon ? "billy.projectile" : "billy.particle",
+		.attackKind = weapon ? "projectile" : "particle",
 		.weapon = {0},
 		.target = {0},
 		.position = target ? (PangeaScriptVector3){target->Coord.x, target->Coord.y, target->Coord.z} : (PangeaScriptVector3){0},
@@ -1091,7 +1123,7 @@ static ObjNode* MakeScriptedVisual(const PangeaScriptCustomObjectDefinition* def
 	{
 		int animation = ResolveInitialAnimation(definition);
 		int skeletonType = definition->visualKind == PANGEA_SCRIPT_VISUAL_CUSTOM_SKELETON ? GetCustomSkeletonType(definition) : definition->skeletonType;
-		if (skeletonType < 0 || skeletonType >= MAX_SKELETON_TYPES || animation < 0 || !IsSkeletonTypeLoaded(skeletonType)) return nil;
+		if (!IsSkeletonAnimationValid(skeletonType, animation)) return nil;
 		objectDefinition = (NewObjectDefinitionType){.type=skeletonType,.animNum=animation,.coord={x,y,z},.flags=0,.slot=definition->slot,.moveCall=nil,.rot=0,.scale=definition->scale};
 		ObjNode* object = MakeNewSkeletonObject(&objectDefinition);
 		if (object && object->Skeleton) object->Skeleton->AnimSpeed = definition->animationSpeed;
@@ -1214,24 +1246,28 @@ static const PangeaScriptNativeItem kNativeItems[] =
 	},
 	{
 		.id = "billy.frogman",
+		.actorRequirements = &(const PangeaScriptNativeActorRequirements){SKELETON_TYPE_FROGMAN,-1},
 		.nativeType = 7,
 		.category = "enemy",
 		.dependencySummary = "frogman assets, shootout mode, and native enemy behavior",
 	},
 	{
 		.id = "billy.bandito",
+		.actorRequirements = &(const PangeaScriptNativeActorRequirements){SKELETON_TYPE_BANDITO,-1},
 		.nativeType = 8,
 		.category = "enemy",
 		.dependencySummary = "bandito assets, shootout mode, and native enemy behavior",
 	},
 	{
 		.id = "billy.tremorAlien",
+		.actorRequirements = &(const PangeaScriptNativeActorRequirements){SKELETON_TYPE_TREMORALIEN,-1},
 		.nativeType = 31,
 		.category = "enemy",
 		.dependencySummary = "tremor-alien assets, shootout mode, and native enemy behavior",
 	},
 	{
 		.id = "billy.shorty",
+		.actorRequirements = &(const PangeaScriptNativeActorRequirements){SKELETON_TYPE_SHORTY,-1},
 		.nativeType = 35,
 		.category = "enemy",
 		.dependencySummary = "Shorty assets, shootout mode, and native enemy behavior",
@@ -1307,6 +1343,7 @@ static bool GetScriptPlayer(int playerNum, PangeaScriptPlayerSnapshot* outPlayer
 	}
 	*outPlayer = (PangeaScriptPlayerSnapshot){
 		.position = {gPlayerInfo.coord.x, gPlayerInfo.coord.y, gPlayerInfo.coord.z},
+		.object = {gPlayerInfo.objNode->ScriptObjectID, gPlayerInfo.objNode->ScriptObjectGeneration},
 		.velocity = {gPlayerInfo.objNode->Delta.x, gPlayerInfo.objNode->Delta.y, gPlayerInfo.objNode->Delta.z},
 		.hasVelocity = true,
 		.grounded = (gPlayerInfo.objNode->StatusBits & STATUS_BIT_ONGROUND) != 0,
@@ -1441,6 +1478,8 @@ void BillyScript_Init(void)
 		.gameName = "Billy Frontier",
 		.gameplay = &kBillyGameplayOps,
 		.spawnNative = SpawnNativeItem,
+		.hasNativeConstructor = BillyHasNativeConstructor,
+		.isSkeletonLoaded = ScriptSkeletonLoaded,
 		.spawnScripted = SpawnScriptedObject,
 		.getPlayerCount = GetScriptPlayerCount,
 		.getPlayer = GetScriptPlayer,
@@ -1667,7 +1706,9 @@ Boolean BillyScript_OnTerrainItem(TerrainItemEntryType* itemPtr, int areaNum, in
 
 	PangeaScriptStatus status = PangeaScript_CallTerrainItemHook(&context);
 	LogScriptStatus("onTerrainItem", status);
-	return context.handled && context.markInUse;
+	if (context.handled && context.markInUse)
+		itemPtr->flags |= ITEM_FLAGS_INUSE;
+	return context.handled;
 }
 
 Boolean BillyScript_OnSplineItem(SplineItemType* itemPtr, int areaNum, int splineNum)
@@ -1696,7 +1737,9 @@ Boolean BillyScript_OnSplineItem(SplineItemType* itemPtr, int areaNum, int splin
 
 	PangeaScriptStatus status = PangeaScript_CallSplineItemHook(&context);
 	LogScriptStatus("onSplineItem", status);
-	return context.handled && context.markInUse;
+	if (context.handled && context.markInUse)
+		itemPtr->flags |= ITEM_FLAGS_INUSE;
+	return context.handled;
 }
 
 Boolean BillyScript_TryReplaceTerrainItem(TerrainItemEntryType* itemPtr, int itemIndex, int nativeType, float x, float z)

@@ -1,4 +1,5 @@
 #pragma once
+int MightyMikeHasNativeConstructor(int type);
 
 #ifdef PANGEA_ENABLE_SCRIPTING
 

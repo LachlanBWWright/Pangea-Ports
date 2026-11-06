@@ -82,12 +82,12 @@ Boolean AddEnemy_Brach(TerrainItemEntryType *itemPtr, float x, float z)
 ObjNode	*newObj;
 
 
-	if (gNumEnemies >= gMaxEnemies)								// keep from getting absurd
+	if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemies >= gMaxEnemies)
 		return(false);
 
 	if (!(itemPtr->parm[3] & 1))								// see if always add
 	{
-		if (gNumEnemyOfKind[ENEMY_KIND_BRACH] >= MAX_BRACHS)
+		if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemyOfKind[ENEMY_KIND_BRACH] >= MAX_BRACHS)
 			return(false);
 	}
 
@@ -492,6 +492,9 @@ static Boolean BrachHitByWeaponCallback(ObjNode *bullet, ObjNode *enemy, OGLPoin
 
 static void KillBrach(ObjNode *enemy)
 {
+#ifdef PANGEA_ENABLE_SCRIPTING
+	PangeaScript_MarkObjectDead((PangeaScriptObjectHandle){enemy->ScriptObjectID, enemy->ScriptObjectGeneration});
+#endif
 	PlayEffect_Parms3D(EFFECT_BRACHDEATH, &enemy->Coord, NORMAL_CHANNEL_RATE, 1.0);
 
 			/* SEE IF REMOVE FROM SPLINE */

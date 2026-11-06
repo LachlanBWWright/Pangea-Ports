@@ -400,7 +400,7 @@ ObjNode		*thisNodePtr;
 #ifdef PANGEA_ENABLE_SCRIPTING
 		if (thisNodePtr->ScriptDeleteRequested)
 		{
-			DeleteObject(thisNodePtr);
+			OttoScript_DeleteObject(thisNodePtr);
 			goto next;
 		}
 #endif
@@ -422,7 +422,7 @@ ObjNode		*thisNodePtr;
 			OttoScript_RunObjectFrame(thisNodePtr, false);
 			if (thisNodePtr->ScriptDeleteRequested)
 			{
-				DeleteObject(thisNodePtr);
+				OttoScript_DeleteObject(thisNodePtr);
 				goto next;
 			}
 			if (thisNodePtr->CType != INVALID_NODE_FLAG)
@@ -440,11 +440,17 @@ ObjNode		*thisNodePtr;
 
 		if (!(thisNodePtr->StatusBits & STATUS_BIT_ONSPLINE))		// make sure don't call a move call if on spline
 		{
+#ifdef PANGEA_ENABLE_SCRIPTING
+			PangeaScriptObjectHandle scriptHandle = {thisNodePtr->ScriptObjectID, thisNodePtr->ScriptObjectGeneration};
+#endif
 			if ((!(thisNodePtr->StatusBits & STATUS_BIT_NOMOVE)) &&	(thisNodePtr->MoveCall != nil))
 			{
 				KeepOldCollisionBoxes(thisNodePtr);					// keep old boxes & other stuff
 				thisNodePtr->MoveCall(thisNodePtr);				// call object's move routine
 			}
+#ifdef PANGEA_ENABLE_SCRIPTING
+			OttoScript_RunNativeVariantFrame(scriptHandle);
+#endif
 		}
 
 next:

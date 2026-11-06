@@ -35,6 +35,8 @@ static void MovePlayerRobot_Fall_BottomlessPit(ObjNode *theNode);
 static void MovePlayerRobot_Drilled(ObjNode *theNode);
 
 static Boolean DoRobotCollisionDetect(ObjNode *theNode, Boolean useBBoxForTerrain);
+static void MovePlayerWithPlatform(ObjNode* player, float seconds);
+static void ApplyRobotContactDamage(ObjNode* object);
 static void CheckPunchCollision(ObjNode *player);
 static void CheckPlayerActionControls(ObjNode *theNode);
 static void DoRobotFrictionAndGravity(ObjNode *theNode, float friction);
@@ -1964,6 +1966,55 @@ float	tx,tz;
 
 #pragma mark -
 
+static void MovePlayerWithPlatform(ObjNode* player, float seconds)
+{
+	OGLVector3D delta = gDelta;
+	if (player->MPlatform)
+	{
+		delta.x += player->MPlatform->Delta.x;
+		delta.y += player->MPlatform->Delta.y;
+		delta.z += player->MPlatform->Delta.z;
+	}
+	gCoord.x += delta.x * seconds;
+	gCoord.y += delta.y * seconds;
+	gCoord.z += delta.z * seconds;
+}
+
+#ifdef PANGEA_ENABLE_SCRIPTING
+int OttoScript_ProbePlayerPlatformCarry(ObjNode* platform)
+{
+	ObjNode* player = gPlayerInfo.objNode;
+	if (!player || !platform || !platform->NumCollisionBoxes ||
+		!isfinite(gFramesPerSecondFrac) || gFramesPerSecondFrac <= 0.0f) return -1;
+	ObjNode savedPlayer = *player;
+	OGLPoint3D savedCoord = gCoord;
+	OGLVector3D savedDelta = gDelta;
+	player->Coord = platform->Coord;
+	player->Coord.y = platform->CollisionBoxes[0].top - player->BottomOff + 10.0f;
+	CalcObjectBoxFromNode(player);
+	KeepOldCollisionBoxes(player);
+	gCoord = player->Coord;
+	gCoord.y -= 20.0f;
+	gDelta = (OGLVector3D){0, -20.0f, 0};
+	(void) HandleCollisions(player, CTYPE_MPLATFORM, 0.0f);
+	int result = player->MPlatform == platform ? 0 : -2;
+	if (result == 0)
+	{
+		OGLPoint3D start = gCoord;
+		gDelta = (OGLVector3D){0};
+		MovePlayerWithPlatform(player, gFramesPerSecondFrac);
+		if (fabsf(gCoord.x - start.x - platform->Delta.x * gFramesPerSecondFrac) > 0.01f ||
+			fabsf(gCoord.y - start.y - platform->Delta.y * gFramesPerSecondFrac) > 0.01f ||
+			fabsf(gCoord.z - start.z - platform->Delta.z * gFramesPerSecondFrac) > 0.01f)
+			result = -3;
+	}
+	*player = savedPlayer;
+	gCoord = savedCoord;
+	gDelta = savedDelta;
+	return result;
+}
+#endif
+
 /******************* DO PLAYER MOVEMENT AND COLLISION DETECT *********************/
 //
 // OUTPUT: true if disabled or killed
@@ -2130,30 +2181,9 @@ Boolean				killed = false;
 
 	for (pass = 0; pass < numPasses; pass++)
 	{
-		float	dx,dy,dz;
-
-//		OGLPoint3D oldCoord = gCoord;									// remember starting coord
-
-
-				/* GET DELTA */
-
-		dx = gDelta.x;
-		dy = gDelta.y;
-		dz = gDelta.z;
-
-		if (theNode->MPlatform)						// see if factor in moving platform
-		{
-			ObjNode *plat = theNode->MPlatform;
-			dx += plat->Delta.x;
-			dy += plat->Delta.y;
-			dz += plat->Delta.z;
-		}
-
 				/* MOVE IT */
 
-		gCoord.x += dx*fps;
-		gCoord.y += dy*fps;
-		gCoord.z += dz*fps;
+		MovePlayerWithPlatform(theNode, fps);
 
 
 				/******************************/
@@ -2597,6 +2627,62 @@ float	x,z,fps;
 
 
 
+static void ApplyRobotContactDamage(ObjNode* object)
+{
+	if (!(object->CType & CTYPE_HURTME)) return;
+	PlayerGotHit(object, 0);
+	if (object->CType & CTYPE_FLAMING)
+		gPlayerInfo.burnTimer = 2.5f;
+}
+
+#ifdef PANGEA_ENABLE_SCRIPTING
+int OttoScript_ProbePlayerEnemyContact(ObjNode* enemy, float damage)
+{
+	ObjNode* player = gPlayerInfo.objNode;
+	if (!player || !player->Skeleton || !enemy || !enemy->NumCollisionBoxes ||
+		!isfinite(damage) || damage <= 0.0f || damage >= 1.0f ||
+		fabsf(enemy->Damage - damage) > 0.001f || !(enemy->CType & CTYPE_HURTME)) return -1;
+	ObjNode savedPlayer = *player;
+	SkeletonObjDataType savedSkeleton = *player->Skeleton;
+	PlayerInfoType savedInfo = gPlayerInfo;
+	Boolean savedDead = gPlayerIsDead;
+	ObjNode* savedPickup = gTargetPickup;
+	OGLPoint3D savedCoord = gCoord;
+	OGLVector3D savedDelta = gDelta;
+	gTargetPickup = NULL;
+	gPlayerIsDead = false;
+	gPlayerInfo.health = 1.0f;
+	gPlayerInfo.invincibilityTimer = 0.0f;
+	player->Skeleton->AnimNum = PLAYER_ANIM_GOTHIT;
+	player->Coord = enemy->Coord;
+	player->Coord.y = enemy->CollisionBoxes[0].top - player->BottomOff + 10.0f;
+	CalcObjectBoxFromNode(player);
+	KeepOldCollisionBoxes(player);
+	gCoord = player->Coord;
+	gCoord.y -= 20.0f;
+	gDelta = (OGLVector3D){0, -20.0f, 0};
+	(void) HandleCollisions(player, CTYPE_HURTME, 0.0f);
+	int result = -2;
+	for (int i = 0; i < gNumCollisions; i++)
+	{
+		if (gCollisionList[i].type != COLLISION_TYPE_OBJ || gCollisionList[i].objectPtr != enemy)
+			continue;
+		ApplyRobotContactDamage(enemy);
+		result = fabsf(gPlayerInfo.health - (1.0f - damage)) < 0.001f &&
+			gPlayerInfo.invincibilityTimer > 0.0f ? 0 : -3;
+		break;
+	}
+	*player->Skeleton = savedSkeleton;
+	*player = savedPlayer;
+	gPlayerInfo = savedInfo;
+	gPlayerIsDead = savedDead;
+	gTargetPickup = savedPickup;
+	gCoord = savedCoord;
+	gDelta = savedDelta;
+	return result;
+}
+#endif
+
 /******************** DO ROBOT COLLISION DETECT **************************/
 //
 // Standard collision handler for player
@@ -2666,13 +2752,7 @@ Boolean		killed = false;
 
 			/* CHECK FOR HURT ME */
 
-			if (ctype & CTYPE_HURTME)
-			{
-				PlayerGotHit(hitObj, 0);
-
-				if (ctype & CTYPE_FLAMING)							// see if hurter was flaming
-					gPlayerInfo.burnTimer = 2.5;
-			}
+			ApplyRobotContactDamage(hitObj);
 		}
 	}
 
@@ -2815,7 +2895,11 @@ float		fistSize = 30.0f * gPlayerInfo.scale;
 			{
 				if (hitObj->HitByWeaponHandler[WEAPON_TYPE_FIST])					// see if there is a handler for the punch
 				{
-					endPunch = (hitObj->HitByWeaponHandler[WEAPON_TYPE_FIST])(gPlayerInfo.rightHandObj, hitObj, &fistCoord, nil);	// call the handler
+#ifdef PANGEA_ENABLE_SCRIPTING
+					endPunch = !OttoScript_AllowMeleeDamage(hitObj, WEAPON_TYPE_FIST, .2f);
+					if (!endPunch)
+#endif
+					endPunch = (hitObj->HitByWeaponHandler[WEAPON_TYPE_FIST])(gPlayerInfo.rightHandObj, hitObj, &fistCoord, nil);
 					if (endPunch)
 					{
 						player->PunchCanHurt = false;
@@ -2833,6 +2917,8 @@ int OttoScript_ProbePunchWeaponJS(void)
 	ObjNode *target = NULL;
 	OGLPoint3D originalCoord;
 	OGLPoint3D fistCoord;
+	float savedHealth;
+	Boolean savedPunchCanHurt;
 	if (!gPlayerInfo.objNode) return 0;
 	for (ObjNode *node = gFirstNodePtr; node; node = node->NextNode)
 	{
@@ -2845,16 +2931,22 @@ int OttoScript_ProbePunchWeaponJS(void)
 	if (!target) return 0;
 	FindCoordOnJoint(gPlayerInfo.objNode, PLAYER_JOINT_RIGHTHAND, &fistOff, &fistCoord);
 	originalCoord = target->Coord;
+	savedHealth = target->Health;
+	savedPunchCanHurt = gPlayerInfo.objNode->PunchCanHurt;
 	target->Coord = fistCoord;
 	UpdateObjectTransforms(target);
+	CalcObjectBoxFromNode(target);
 	gPlayerInfo.objNode->PunchCanHurt = true;
 	CheckPunchCollision(gPlayerInfo.objNode);
 	if (target->CType != INVALID_NODE_FLAG)
 	{
 		target->Coord = originalCoord;
 		UpdateObjectTransforms(target);
+		CalcObjectBoxFromNode(target);
 	}
-	return gPlayerInfo.objNode->PunchCanHurt ? 0 : 1;
+	Boolean hit = !gPlayerInfo.objNode->PunchCanHurt && target->CType != INVALID_NODE_FLAG && target->Health == savedHealth && OttoScript_GetLastWeaponHitScoreDelta() >= 0;
+	gPlayerInfo.objNode->PunchCanHurt = savedPunchCanHurt;
+	return hit;
 }
 
 

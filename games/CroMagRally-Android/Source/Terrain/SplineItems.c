@@ -178,7 +178,6 @@ SplinePointType	*points;
 			}
 			if (CroMagScript_OnSplineItem(itemPtr, gTrackNum, (int)s))
 			{
-				itemPtr->flags |= ITEM_FLAGS_INUSE;
 				continue;
 			}
 #endif

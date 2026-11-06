@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../../../../shared/enemy_limits.h"
 
 #if _MSC_VER
 #define _Static_assert static_assert
@@ -201,7 +202,7 @@ extern short gNumTerrainItems;
 extern int gActiveItemModelGroup;
 extern short gNumWaterDrawn;
 extern short gPrefsFolderVRefNum;
-extern signed char gNumEnemyOfKind[NUM_ENEMY_KINDS];
+extern int gNumEnemyOfKind[NUM_ENEMY_KINDS];
 extern uint32_t gAutoFadeStatusBits;
 extern uint32_t gGameFrameNum;
 extern uint32_t gGlobalMaterialFlags;

@@ -394,7 +394,15 @@ static void test_gameplay_hooks(PangeaScriptBackend* backend, char* error, int e
 	PangeaScriptWeaponHitContext hit = {.levelNum = 2, .damage = 5};
 	PangeaScriptWeaponHitResult hitResult = {0};
 	assert(PangeaScriptBackend_CallWeaponHitHook(backend, &hit, &hitResult, error, errorCapacity) == PANGEA_SCRIPT_OK);
-	assert(hitResult.handled && hitResult.hasApplyDamage && hitResult.applyDamage && hitResult.damage == 7 && hitResult.destroyTarget);
+	assert(hitResult.handled && hitResult.hasApplyDamage && hitResult.applyDamage && hitResult.hasDamage && hitResult.damage == 7 && hitResult.destroyTarget);
+	const char* damageCases[] = {"return {}", "return {onWeaponHit=function() end}", "return {onWeaponHit=function() return {} end}", "return {onWeaponHit=function(ctx) return {damage=ctx.damage} end}", "return {onWeaponHit=function() return {damage=0} end}"};
+	for (int i = 0; i < 5; i++)
+	{
+		assert(PangeaScriptBackend_Load(backend, damageCases[i], error, errorCapacity) == PANGEA_SCRIPT_OK);
+		assert(PangeaScriptBackend_CallWeaponHitHook(backend, &hit, &hitResult, error, errorCapacity) == PANGEA_SCRIPT_OK);
+		assert(hitResult.hasDamage == (i >= 3));
+		assert(hitResult.damage == (i == 4 ? 0 : hit.damage));
+	}
 }
 
 static void test_timers(PangeaScriptBackend* backend, char* error, int errorCapacity)
@@ -444,9 +452,8 @@ static void test_context_immutability_and_finite_numbers(PangeaScriptBackend* ba
 	assert(PangeaScriptBackend_Load(backend, immutable, error, errorCapacity) == PANGEA_SCRIPT_OK);
 	PangeaScriptFrameContext frame = {.levelNum = 1};
 	assert(PangeaScriptBackend_CallFrameHook(backend, &frame, error, errorCapacity) == PANGEA_SCRIPT_OK);
-	const char* invalidTimer = "pangea.time.after(0/0, function() end); return {}";
-	assert(PangeaScriptBackend_Load(backend, invalidTimer, error, errorCapacity) == PANGEA_SCRIPT_RUNTIME_ERROR);
-	assert(strstr(error, "delay must be finite") != NULL);
+	const char* invalidTimer = "local id,result=pangea.time.after(0/0, function() end); assert(not id and not result.ok and result.reason=='bad-argument'); return {}";
+	assert(PangeaScriptBackend_Load(backend, invalidTimer, error, errorCapacity) == PANGEA_SCRIPT_OK);
 	const char* invalidNativeParam = "pangea.spawn.native(6, {x=1,y=2,z=3}, {param0=256}); return {}";
 	assert(PangeaScriptBackend_Load(backend, invalidNativeParam, error, errorCapacity) == PANGEA_SCRIPT_RUNTIME_ERROR);
 	assert(strstr(error, "param0 must be an integer from 0 through 255") != NULL);
@@ -500,8 +507,8 @@ static void test_coroutine_tasks(PangeaScriptBackend* backend, char* error, int 
 	assert(strstr(error, "task delay must be finite") != NULL);
 	const char* capacity =
 		"for _ = 1, 64 do pangea.task.start(function() pangea.task.wait(10) end) end\n"
-		"local ok, message = pcall(function() pangea.task.start(function() end) end)\n"
-		"assert(not ok and string.find(message, 'task capacity exceeded', 1, true)); return {}";
+		"local id, result = pangea.task.start(function() end)\n"
+		"assert(not id and not result.ok and string.find(result.message, 'task capacity exceeded', 1, true)); return {}";
 	assert(PangeaScriptBackend_Load(backend, capacity, error, errorCapacity) == PANGEA_SCRIPT_OK);
 	const char* deferredError = "pangea.task.start(function() pangea.task.wait(0.1); error('deferred task failure') end); return {}";
 	assert(PangeaScriptBackend_Load(backend, deferredError, error, errorCapacity) == PANGEA_SCRIPT_OK);
@@ -537,6 +544,9 @@ static void test_object_queries_and_events(PangeaScriptBackend* backend, char* e
 		"assert(pangea.events.emit('score', {value=4}) == 0 and pangea.api.diagnostics().activeSubscriptions == 0)\n"
 		"local onceCount = 0; pangea.events.once('once', function() onceCount = onceCount + 1; pangea.events.emit('once') end)\n"
 		"assert(pangea.events.emit('once') == 1 and onceCount == 1 and pangea.events.emit('once') == 0)\n"
+		"local taskReceived = 0; pangea.events.once('task-event', function(payload) assert(payload == 17); taskReceived = taskReceived + 1 end)\n"
+		"pangea.task.start(function() assert(pangea.events.emit('task-event', 17) == 1); pangea.events.once('nested-task-event', function(payload) assert(payload == 23); taskReceived = taskReceived + 1 end); assert(pangea.events.emit('nested-task-event', 23) == 1) end)\n"
+		"assert(taskReceived == 2 and pangea.api.diagnostics().activeSubscriptions == 0)\n"
 		"return {}";
 	assert(PangeaScriptBackend_Load(backend, source, error, errorCapacity) == PANGEA_SCRIPT_OK);
 	assert(PangeaScript_ObjectExists(nearHandle) && PangeaScript_ObjectExists(farHandle));
@@ -758,6 +768,11 @@ static void test_config_reference_validation(void)
 		"Data/Scripts/assets/models/./test.bg3d",
 		"Data/Scripts/assets/models/../test.bg3d",
 		"Data/Scripts/assets/modelz/test.bg3d",
+		"Data/Scripts/assets/project//model.bg3d",
+		"Data/Scripts/assets/project/../model.bg3d",
+		"Data/Scripts/assets/project/asset/./model.bg3d",
+		"Data/Scripts/assets/project/asset/../../model.bg3d",
+		"Data/Scripts/assets/project/asset:model.bg3d",
 	};
 	for (int pathIndex = 0; pathIndex < (int)(sizeof(invalidAssetPaths) / sizeof(invalidAssetPaths[0])); pathIndex++)
 	{
@@ -768,6 +783,38 @@ static void test_config_reference_validation(void)
 		memset(error, 0, sizeof(error));
 		assert(PangeaScript_ParseConfig(invalidAssetPath, 1, &config, error, sizeof(error)) == PANGEA_SCRIPT_CONFIG_ERROR);
 	}
+	const char* projectAssets =
+		"{\"version\":1,\"levels\":{\"1\":{\"customObjects\":["
+		"{\"id\":\"custom.static\",\"visual\":{\"kind\":\"customDisplayGroup\",\"modelPath\":\"Data/Scripts/assets/project/asset-a/model.bg3d\",\"modelObject\":0}},"
+		"{\"id\":\"custom.skeleton\",\"visual\":{\"kind\":\"customSkeleton\",\"modelPath\":\"Data/Scripts/assets/project/asset-b/model.bg3d\",\"skeletonPath\":\"Data/Scripts/assets/project/asset-b/model.skeleton\"}}]}}}";
+	assert(PangeaScript_ParseConfig(projectAssets, 1, &config, error, sizeof(error)) == PANGEA_SCRIPT_OK);
+	assert(config.level.customObjectCount == 2);
+	const char* escapingSkeleton =
+		"{\"version\":1,\"levels\":{\"1\":{\"customObjects\":["
+		"{\"id\":\"custom.skeleton\",\"visual\":{\"kind\":\"customSkeleton\",\"modelPath\":\"Data/Scripts/assets/project/asset/model.bg3d\",\"skeletonPath\":\"Data/Scripts/assets/project/../model.skeleton\"}}]}}}";
+	assert(PangeaScript_ParseConfig(escapingSkeleton, 1, &config, error, sizeof(error)) == PANGEA_SCRIPT_CONFIG_ERROR);
+	for (int count = 16; count <= 17; count++)
+	{
+		char animationConfig[2048];
+		int used = snprintf(animationConfig, sizeof(animationConfig),
+			"{\"version\":1,\"levels\":{\"1\":{\"customObjects\":[{\"id\":\"custom.animation\",\"visual\":{\"kind\":\"customSkeleton\",\"modelPath\":\"Data/Scripts/assets/project/asset/model.bg3d\",\"skeletonPath\":\"Data/Scripts/assets/project/asset/model.skeleton\",\"animations\":{");
+		for (int index = 0; index < count; index++)
+			used += snprintf(animationConfig + used, sizeof(animationConfig) - (size_t)used,
+				"%s\"action%d\":34", index == 0 ? "" : ",", index);
+		(void)snprintf(animationConfig + used, sizeof(animationConfig) - (size_t)used, "}}}]}}}");
+		PangeaScriptStatus status = PangeaScript_ParseConfig(animationConfig, 1, &config, error, sizeof(error));
+		assert(status == (count == 16 ? PANGEA_SCRIPT_OK : PANGEA_SCRIPT_CONFIG_ERROR));
+		if (count == 16) assert(config.level.customObjects[0].animationIndices[15] == 34);
+		else assert(strstr(error, "16 named animation actions") != NULL);
+	}
+	char longAction[65];
+	for (int index = 0; index < 32; index++) memcpy(longAction + index * 2, "\xC3\xA9", 2);
+	longAction[64] = '\0';
+	char longAnimationConfig[1024];
+	(void)snprintf(longAnimationConfig, sizeof(longAnimationConfig),
+		"{\"version\":1,\"levels\":{\"1\":{\"customObjects\":[{\"id\":\"custom.animation\",\"visual\":{\"kind\":\"customSkeleton\",\"modelPath\":\"Data/Scripts/assets/project/asset/model.bg3d\",\"skeletonPath\":\"Data/Scripts/assets/project/asset/model.skeleton\",\"animations\":{\"%s\":0}}}]}}}", longAction);
+	assert(PangeaScript_ParseConfig(longAnimationConfig, 1, &config, error, sizeof(error)) == PANGEA_SCRIPT_CONFIG_ERROR);
+	assert(strstr(error, "63 UTF-8 bytes") != NULL);
 
 	memset(error, 0, sizeof(error));
 	const char* invalidScale =
@@ -812,6 +859,14 @@ static void test_config_reference_validation(void)
 
 static void test_otto_humans_jump_sample(PangeaScriptBackend* backend, char* error, int errorCapacity)
 {
+	const char* identitySource =
+		"return { onObjectFrame = function(ctx) "
+		"assert(ctx.objectType == 'ottomatic.corn'); "
+		"assert(ctx.definitionId == 'custom.variant') end }";
+	assert(PangeaScriptBackend_Load(backend, identitySource, error, errorCapacity) == PANGEA_SCRIPT_OK);
+	PangeaScriptObjectFrameContext identity = {.objectType = "ottomatic.corn", .definitionId = "custom.variant"};
+	PangeaScriptObjectFrameResult identityResult = {0};
+	assert(PangeaScriptBackend_CallObjectFrameHook(backend, &identity, &identityResult, error, errorCapacity) == PANGEA_SCRIPT_OK);
 	const char* source =
 		"local HUMAN_TAG = 'ottomatic.human'\n"
 		"local SCIENTIST_TAG = 'ottomatic.human.scientist'\n"
@@ -912,6 +967,7 @@ static void test_timer_reset_and_diagnostics(PangeaScriptBackend* backend, char*
 		"return { onLevelLoad = function() local reset = pangea.api.diagnostics(); assert(reset.activeTimers == 0 and reset.activeTasks == 0 and reset.activeSubscriptions == 0 and not fired) end, onFrame = function() assert(not fired) end }";
 	assert(PangeaScriptBackend_Load(backend, source, error, errorCapacity) == PANGEA_SCRIPT_OK);
 	PangeaScriptLevelContext level = {.levelNum = 2, .levelName = "reset"};
+	assert(PangeaScriptBackend_CallLevelHook(backend, PANGEA_SCRIPT_HOOK_LEVEL_UNLOAD, &level, error, errorCapacity) == PANGEA_SCRIPT_OK);
 	assert(PangeaScriptBackend_CallLevelHook(backend, PANGEA_SCRIPT_HOOK_LEVEL_LOAD, &level, error, errorCapacity) == PANGEA_SCRIPT_OK);
 	PangeaScriptFrameContext frame = {.levelNum = 2, .levelTimeSeconds = 1.0f};
 	assert(PangeaScriptBackend_CallFrameHook(backend, &frame, error, errorCapacity) == PANGEA_SCRIPT_OK);
@@ -921,8 +977,8 @@ static void test_timer_capacity(PangeaScriptBackend* backend, char* error, int e
 {
 	const char* source =
 		"for _ = 1, 128 do pangea.time.after(10, function() end) end\n"
-		"local ok, message = pcall(function() pangea.time.after(10, function() end) end)\n"
-		"assert(not ok and string.find(message, 'timer capacity exceeded', 1, true))\n"
+		"local id, result = pangea.time.after(10, function() end)\n"
+		"assert(not id and not result.ok and string.find(result.message, 'timer capacity exceeded', 1, true))\n"
 		"assert(not pangea.time.cancel(999999))\n"
 		"return {}";
 	assert(PangeaScriptBackend_Load(backend, source, error, errorCapacity) == PANGEA_SCRIPT_OK);
@@ -941,7 +997,7 @@ static void prepare_script_test_directories(void)
 #ifdef __EMSCRIPTEN__
 	EM_ASM({ FS.mkdirTree("Data/Scripts/config"); FS.mkdirTree("Data/Scripts/dist"); FS.mkdirTree("Data/Scripts/persistence"); });
 #else
-	system("mkdir -p Data/Scripts/config Data/Scripts/dist Data/Scripts/persistence");
+	assert(system("mkdir -p Data/Scripts/config Data/Scripts/dist Data/Scripts/persistence") == 0);
 #endif
 }
 
@@ -973,18 +1029,175 @@ static void test_public_host_failure_recovery(void)
 	assert(remove(path) == 0);
 }
 
+static int gConfigReloadDeletes;
+static bool delete_config_reload_object(void* nativeObject)
+{
+	if (!nativeObject) return false;
+	gConfigReloadDeletes++;
+	return true;
+}
+
+static void test_config_reload_preserves_native_bodies(void)
+{
+	const char* scriptPath = "Data/Scripts/dist/config-reload-objects.lua";
+	const char* configPath = "Data/Scripts/config/config-reload-objects.json";
+	write_script(scriptPath,
+		"return {onObjectFrame=function(ctx) "
+		"local state=pangea.object.state(ctx.object); "
+		"if ctx.event=='spawn' then state.old=true; pangea.time.after(100,function() error('old timer survived') end) "
+		"elseif ctx.event=='update' then assert(state.old==nil); assert(pangea.api.diagnostics().activeTimers==0) "
+		"elseif ctx.event=='destroy' and ctx.objectType=='native.enemy' then "
+		"for _,other in ipairs(pangea.object.all()) do if pangea.object.type(other)=='native.enemy.other' then assert(pangea.object.delete(other)) end end end end}");
+	write_script(configPath, "{\"version\":1,\"levels\":{\"1\":{\"script\":\"Data/Scripts/dist/config-reload-objects.lua\"}}}");
+	PangeaScript_ResetObjects();
+	assert(PangeaScript_SetStartupScript(scriptPath) == PANGEA_SCRIPT_OK);
+	PangeaScriptVector3 nativePosition = {1, 2, 3};
+	PangeaScriptVector3 customPosition = {4, 5, 6};
+	PangeaScriptVector3 otherPosition = {7, 8, 9};
+	const PangeaScriptObjectOps ops = {.getPosition = test_object_position, .deleteObject = delete_config_reload_object};
+	PangeaScriptObjectRegistration registration = {.nativeObject = &nativePosition, .ops = &ops,
+		.objectType = "native.player", .capabilityLevel = PANGEA_SCRIPT_CAPABILITY_FULL};
+	PangeaScriptObjectHandle native;
+	PangeaScriptObjectHandle custom;
+	PangeaScriptObjectHandle fallback;
+	PangeaScriptObjectHandle other;
+	assert(PangeaScript_RegisterObject(&registration, &native) == PANGEA_SCRIPT_OK);
+	registration.nativeObject = &customPosition;
+	registration.objectType = "native.enemy";
+	registration.definitionId = "custom.variant";
+	assert(PangeaScript_RegisterObject(&registration, &custom) == PANGEA_SCRIPT_OK);
+	registration.nativeObject = &otherPosition;
+	registration.objectType = "native.enemy.other";
+	assert(PangeaScript_RegisterObject(&registration, &other) == PANGEA_SCRIPT_OK);
+	PangeaScriptFrameContext frame = {.levelNum = 1};
+	assert(PangeaScript_CallObjectEvent(native, &frame, "spawn") == PANGEA_SCRIPT_OK);
+	assert(PangeaScript_CallObjectEvent(custom, &frame, "spawn") == PANGEA_SCRIPT_OK);
+	assert(PangeaScript_SetObjectScriptControlled(native, true));
+	gConfigReloadDeletes = 0;
+	assert(PangeaScript_SetConfigPath(configPath) == PANGEA_SCRIPT_OK);
+	assert(PangeaScript_LoadLevelConfig(1) == PANGEA_SCRIPT_OK);
+	assert(PangeaScript_ObjectExists(native));
+	assert(!PangeaScript_ObjectIsScriptControlled(native));
+	assert(!PangeaScript_ObjectExists(custom));
+	assert(!PangeaScript_ObjectExists(other));
+	assert(gConfigReloadDeletes == 2);
+	assert(PangeaScript_CallObjectEvent(native, &frame, "update") == PANGEA_SCRIPT_OK);
+	assert(PangeaScript_RegisterScriptedObject("fallback", 1, 2, 3, &fallback) == PANGEA_SCRIPT_OK);
+	assert(PangeaScript_LoadLevelConfig(1) == PANGEA_SCRIPT_OK);
+	assert(!PangeaScript_ObjectExists(fallback));
+	assert(PangeaScript_ObjectExists(native));
+	assert(gConfigReloadDeletes == 2);
+	assert(PangeaScript_ApplyObjectLifecycleToAll(&frame, PANGEA_SCRIPT_OBJECT_DESTROY) == PANGEA_SCRIPT_OK);
+	assert(!PangeaScript_ObjectExists(native));
+	assert(remove(scriptPath) == 0);
+	assert(remove(configPath) == 0);
+}
+
+static void write_reload_config(const char* path, const char* script, int remap, const char* definition)
+{
+	char json[1024];
+	snprintf(json, sizeof(json), "{\"version\":1,\"levels\":{\"1\":{\"script\":\"%s\",\"itemOverrides\":[{\"from\":1,\"to\":%d}],\"levelSettings\":{\"revision\":%d},\"customObjects\":[{\"id\":\"%s\"}]}}}", script, remap, remap, definition);
+	write_script(path, json);
+}
+
+static void test_config_reload_is_atomic(const PangeaScriptGameInfo* gameInfo)
+{
+	const char* oldPath = "Data/Scripts/dist/atomic-old.lua";
+	const char* nextPath = "Data/Scripts/dist/atomic-next.lua";
+	const char* configPath = "Data/Scripts/config/atomic.json";
+	assert(PangeaScript_Init(gameInfo) == PANGEA_SCRIPT_OK);
+	assert(!PangeaScript_GetStatusConfigLoaded());
+	write_script(oldPath,
+		"local revision=pangea.level.setting('revision'); assert(revision==2) "
+		"local fired=false local taskDone=false local events=0 "
+		"pangea.time.after(.5,function() fired=true end) "
+		"pangea.task.start(function() pangea.task.wait(.5); taskDone=true end) "
+		"pangea.events.on('kept',function() events=events+1 end) "
+		"return {onFrame=function(ctx) assert(revision==2); pangea.events.emit('kept'); assert(events==ctx.frameNum); "
+		"if ctx.levelTimeSeconds>=1 then assert(fired and taskDone) end end, "
+		"onObjectFrame=function(ctx) local state=pangea.object.state(ctx.object); "
+		"if ctx.event=='spawn' then state.token=42 elseif ctx.event=='update' then assert(state.token==42) end end}");
+	write_reload_config(configPath, oldPath, 2, "old");
+	assert(PangeaScript_SetConfigPath(configPath) == PANGEA_SCRIPT_OK);
+	assert(PangeaScript_LoadLevelConfig(1) == PANGEA_SCRIPT_OK);
+	assert(PangeaScript_GetStatusConfigLoaded());
+	assert(strcmp(PangeaScript_GetStatusActiveScriptPath(), oldPath) == 0);
+	PangeaScriptVector3 nativePosition = {1, 2, 3}, customPosition = {4, 5, 6};
+	const PangeaScriptObjectOps ops = {.getPosition = test_object_position, .deleteObject = delete_config_reload_object};
+	PangeaScriptObjectRegistration registration = {.nativeObject = &nativePosition, .ops = &ops, .objectType = "native.player", .capabilityLevel = PANGEA_SCRIPT_CAPABILITY_FULL};
+	PangeaScriptObjectHandle native, custom;
+	assert(PangeaScript_RegisterObject(&registration, &native) == PANGEA_SCRIPT_OK);
+	registration.nativeObject = &customPosition;
+	registration.objectType = "native.enemy";
+	registration.definitionId = "old";
+	assert(PangeaScript_RegisterObject(&registration, &custom) == PANGEA_SCRIPT_OK);
+	PangeaScriptFrameContext frame = {.levelNum = 1};
+	assert(PangeaScript_CallObjectEvent(native, &frame, "spawn") == PANGEA_SCRIPT_OK);
+	assert(PangeaScript_CallObjectEvent(custom, &frame, "spawn") == PANGEA_SCRIPT_OK);
+	assert(PangeaScript_SetObjectScriptControlled(native, true));
+	gConfigReloadDeletes = 0;
+	const char* rejected[] = {"return {", "error('candidate rejected')", "return false", "while true do end", "pangea.level.complete(); return {}", ""};
+	PangeaScriptStatus statuses[] = {PANGEA_SCRIPT_PARSE_ERROR, PANGEA_SCRIPT_RUNTIME_ERROR, PANGEA_SCRIPT_PARSE_ERROR, PANGEA_SCRIPT_BUDGET_EXCEEDED, PANGEA_SCRIPT_RUNTIME_ERROR, PANGEA_SCRIPT_PARSE_ERROR};
+	int budgets = PangeaScript_GetStatusBudgetExceededCount();
+	for (int i = 0; i < 6; i++)
+	{
+		write_script(nextPath, rejected[i]);
+		write_reload_config(configPath, nextPath, 3, "new");
+		assert(PangeaScript_LoadLevelConfig(1) == statuses[i]);
+		assert(PangeaScript_GetLastStatus() == statuses[i]);
+		assert(PangeaScript_GetStatusLastError()[0]);
+		assert(PangeaScript_ObjectExists(native) && PangeaScript_ObjectExists(custom));
+		assert(PangeaScript_ObjectIsScriptControlled(native));
+		assert(PangeaScript_RemapTerrainItemType(1, 1) == 2);
+		assert(PangeaScript_GetCustomObjectDefinition("old") && !PangeaScript_GetCustomObjectDefinition("new"));
+		assert(strcmp(PangeaScript_GetStatusActiveScriptPath(), oldPath) == 0);
+		assert(!PangeaScript_GetStatusScriptsDisabled());
+		assert(PangeaScript_CallObjectEvent(native, &frame, "update") == PANGEA_SCRIPT_OK);
+		assert(PangeaScript_CallObjectEvent(custom, &frame, "update") == PANGEA_SCRIPT_OK);
+	}
+	assert(PangeaScript_GetStatusBudgetExceededCount() == budgets + 1);
+	assert(remove(nextPath) == 0);
+	assert(PangeaScript_LoadLevelConfig(1) == PANGEA_SCRIPT_FILE_NOT_FOUND);
+	assert(strcmp(PangeaScript_GetStatusActiveScriptPath(), oldPath) == 0);
+	assert(PangeaScript_GetStatusConfigLoaded());
+	for (int i = 0; i < 6; i++)
+	{
+		write_script(configPath, "{broken");
+		assert(PangeaScript_LoadLevelConfig(1) == PANGEA_SCRIPT_CONFIG_ERROR);
+	}
+	assert(!PangeaScript_GetStatusScriptsDisabled());
+	assert(gConfigReloadDeletes == 0 && PangeaScript_ObjectExists(custom));
+	frame.frameNum = 1; frame.levelTimeSeconds = .5f;
+	assert(PangeaScript_CallFrameHook(&frame) == PANGEA_SCRIPT_OK);
+	frame.frameNum = 2; frame.levelTimeSeconds = 1.5f;
+	assert(PangeaScript_CallFrameHook(&frame) == PANGEA_SCRIPT_OK);
+	write_script(nextPath, "local revision=pangea.level.setting('revision'); assert(revision==3); return {onFrame=function() assert(revision==3) end}");
+	write_reload_config(configPath, nextPath, 3, "new");
+	assert(PangeaScript_LoadLevelConfig(1) == PANGEA_SCRIPT_OK);
+	assert(PangeaScript_CallFrameHook(&frame) == PANGEA_SCRIPT_OK);
+	assert(gConfigReloadDeletes == 1 && !PangeaScript_ObjectExists(custom));
+	assert(PangeaScript_ObjectExists(native) && !PangeaScript_ObjectIsScriptControlled(native));
+	assert(PangeaScript_RemapTerrainItemType(1, 1) == 3);
+	assert(!PangeaScript_GetCustomObjectDefinition("old") && PangeaScript_GetCustomObjectDefinition("new"));
+	assert(strcmp(PangeaScript_GetStatusActiveScriptPath(), nextPath) == 0);
+	assert(PangeaScript_GetStatusLastError()[0] == '\0');
+	assert(remove(oldPath) == 0 && remove(nextPath) == 0 && remove(configPath) == 0);
+	assert(PangeaScript_Init(gameInfo) == PANGEA_SCRIPT_OK);
+}
+
 static void test_public_object_lifecycle(void)
 {
 	const char* path = "Data/Scripts/dist/object-lifecycle-test.lua";
 	write_script(path,
-		"local checkpointCount = 0; local streamInCount = 0; local completionCount = 0; return { onObjectFrame = function(ctx)"
+		"local checkpointCount = 0; local restarted = 0; local streamInCount = 0; local completionCount = 0; return { onObjectFrame = function(ctx)"
+		" assert(ctx.objectType == 'lifecycle-test' and ctx.definitionId == 'custom.lifecycle');"
 		" local state = pangea.object.state(ctx.object);"
 		" if ctx.event == 'spawn' then state.value = 7; state.nested = {score=3, labels={'baseline'}}; pangea.time.after(100, function() end); pangea.events.on('checkpoint-test', function() end) end;"
 		" if ctx.event == 'animationEvent' then assert(ctx.eventValue == 37) end;"
 		" if ctx.event == 'animationComplete' then completionCount = completionCount + 1; assert(ctx.eventValue == nil) end;"
-		" if ctx.event == 'checkpointReset' then checkpointCount = checkpointCount + 1; local diagnostics = pangea.api.diagnostics(); if checkpointCount == 1 then assert(diagnostics.activeTimers == 1 and diagnostics.activeSubscriptions == 1) else assert(diagnostics.activeTimers == 0 and diagnostics.activeSubscriptions == 0) end; assert(state.value == 7 and state.nested.score == 3 and state.nested.labels[1] == 'baseline'); if checkpointCount == 1 then state.value = 9; state.nested.score = 9 else state.value = 11; state.nested.score = 11 end end;"
+		" if ctx.event == 'checkpointReset' then checkpointCount = checkpointCount + 1; local diagnostics = pangea.api.diagnostics(); assert(diagnostics.activeTimers == 0 and diagnostics.activeSubscriptions == 0); assert(state.value == 7 and state.nested.score == 3 and state.nested.labels[1] == 'baseline'); if checkpointCount == 1 then state.value = 9; state.nested.score = 9 else state.value = 11; state.nested.score = 11 end; pangea.time.after(0, function() restarted = restarted + 1 end) end;"
 		" if ctx.event == 'streamIn' then streamInCount = streamInCount + 1; local diagnostics = pangea.api.diagnostics(); assert(diagnostics.activeTimers == 0 and diagnostics.activeSubscriptions == 0); local source = pangea.object.source(ctx.object); assert(source.kind == 'terrain' and source.itemIndex == 12 and source.nativeType == 7 and source.x == 10 and source.y == 2 and source.z == 30); assert(streamInCount <= 3); if streamInCount == 1 then assert(state.value == 11) else assert(state.value == nil) end end;"
-		" if ctx.event == 'activate' then assert(checkpointCount == 2 and streamInCount == 1 and state.value == 11); state.value = 8 end;"
+		" if ctx.event == 'activate' then assert(checkpointCount == 2 and restarted == 2 and streamInCount == 1 and state.value == 11); state.value = 8 end;"
 		" end }"
 	);
 	assert(PangeaScript_SetStartupScript(path) == PANGEA_SCRIPT_OK);
@@ -994,6 +1207,7 @@ static void test_public_object_lifecycle(void)
 		.nativeObject = &position,
 		.ops = &kTestObjectOps,
 		.objectType = "lifecycle-test",
+		.definitionId = "custom.lifecycle",
 		.capabilityLevel = PANGEA_SCRIPT_CAPABILITY_FULL,
 	};
 	PangeaScriptObjectHandle handle;
@@ -1110,10 +1324,12 @@ static void test_public_object_lifecycle(void)
 	if (firstCheckpointStatus != PANGEA_SCRIPT_OK)
 		fprintf(stderr, "first checkpoint failed: %s\n", PangeaScript_GetLastError());
 	assert(firstCheckpointStatus == PANGEA_SCRIPT_OK);
+	assert(PangeaScript_CallFrameHook(&frame) == PANGEA_SCRIPT_OK);
 	PangeaScriptStatus secondCheckpointStatus = PangeaScript_ApplyObjectLifecycle(handle, &frame, PANGEA_SCRIPT_OBJECT_CHECKPOINT_RESET);
 	if (secondCheckpointStatus != PANGEA_SCRIPT_OK)
 		fprintf(stderr, "second checkpoint failed: %s\n", PangeaScript_GetLastError());
 	assert(secondCheckpointStatus == PANGEA_SCRIPT_OK);
+	assert(PangeaScript_CallFrameHook(&frame) == PANGEA_SCRIPT_OK);
 	assert(PangeaScript_ApplyObjectLifecycle(handle, &frame, PANGEA_SCRIPT_OBJECT_STREAM_IN) == PANGEA_SCRIPT_OK);
 	assert(PangeaScript_ApplyObjectLifecycle(handle, &frame, PANGEA_SCRIPT_OBJECT_ACTIVATE) == PANGEA_SCRIPT_OK);
 	assert(PangeaScript_ObjectExists(handle));
@@ -1225,6 +1441,62 @@ static void test_public_owned_child_cleanup(void)
 	assert(!PangeaScript_ObjectExists(directDeleteParent));
 	assert(PangeaScript_CallFrameHook(&frame) == PANGEA_SCRIPT_OK);
 	assert(remove(path) == 0);
+}
+
+static PangeaScriptVector3 gCascadePositions[2];
+static int gCascadeSpawnIndex;
+
+static PangeaScriptStatus spawn_cascade_child(const char* id, float x, float y, float z, PangeaScriptObjectHandle* outHandle)
+{
+	if (gCascadeSpawnIndex >= 2) return PANGEA_SCRIPT_BAD_ARGUMENT;
+	PangeaScriptVector3* position = &gCascadePositions[gCascadeSpawnIndex++];
+	*position = (PangeaScriptVector3){x, y, z};
+	static const PangeaScriptObjectOps ops = {.getPosition = test_object_position, .deleteObject = test_delete_object};
+	PangeaScriptObjectRegistration registration = {.nativeObject = position, .ops = &ops,
+		.objectType = id, .capabilityLevel = PANGEA_SCRIPT_CAPABILITY_FULL};
+	return PangeaScript_RegisterObject(&registration, outHandle);
+}
+
+static void test_owned_child_cascade_cleanup(const PangeaScriptGameInfo* originalGameInfo)
+{
+	PangeaScriptGameInfo gameInfo = *originalGameInfo;
+	gameInfo.spawnScripted = spawn_cascade_child;
+	assert(PangeaScript_Init(&gameInfo) == PANGEA_SCRIPT_OK);
+	const char* path = "Data/Scripts/dist/owned-cascade-test.lua";
+	write_script(path,
+		"local second local destroyed=0 return {onObjectFrame=function(ctx) "
+		"if ctx.event=='spawn' and ctx.objectType=='cascade-parent' then "
+		"destroyed=0; assert(pangea.spawn.scripted('cascade-first',{x=1,y=2,z=3})); "
+		"second=pangea.spawn.scripted('cascade-second',{x=4,y=5,z=6}); assert(second) "
+		"elseif ctx.event=='destroy' and ctx.objectType=='cascade-first' then "
+		"destroyed=destroyed+1; assert(pangea.object.delete(second)) "
+		"elseif ctx.event=='destroy' and ctx.objectType=='cascade-second' then destroyed=destroyed+1 end "
+		"end,onFrame=function() assert(destroyed==2) end}");
+	assert(PangeaScript_SetStartupScript(path) == PANGEA_SCRIPT_OK);
+	PangeaScript_ResetObjects();
+	PangeaScriptVector3 position = {1, 2, 3};
+	const PangeaScriptObjectOps ops = {.getPosition = test_object_position, .deleteObject = test_delete_object};
+	PangeaScriptObjectRegistration registration = {.nativeObject = &position, .ops = &ops,
+		.objectType = "cascade-parent", .capabilityLevel = PANGEA_SCRIPT_CAPABILITY_FULL};
+	PangeaScriptFrameContext frame = {.levelNum = 1};
+	for (int lifecycle = 0; lifecycle < 2; lifecycle++)
+	{
+		gCascadeSpawnIndex = 0;
+		PangeaScriptObjectHandle parent;
+		assert(PangeaScript_RegisterObject(&registration, &parent) == PANGEA_SCRIPT_OK);
+		assert(PangeaScript_CallObjectEvent(parent, &frame, "spawn") == PANGEA_SCRIPT_OK);
+		assert(PangeaScript_GetRegisteredObjectCount() == 3);
+		PangeaScript_ClearLastError();
+		int errors = PangeaScript_GetErrorCount();
+		if (lifecycle) assert(PangeaScript_ApplyObjectLifecycle(parent, &frame, PANGEA_SCRIPT_OBJECT_DESTROY) == PANGEA_SCRIPT_OK);
+		else assert(PangeaScript_DeleteObject(parent));
+		assert(PangeaScript_GetRegisteredObjectCount() == 0);
+		assert(PangeaScript_GetErrorCount() == errors);
+		assert(PangeaScript_GetStatusLastError()[0] == '\0');
+		assert(PangeaScript_CallFrameHook(&frame) == PANGEA_SCRIPT_OK);
+	}
+	assert(remove(path) == 0);
+	assert(PangeaScript_Init(originalGameInfo) == PANGEA_SCRIPT_OK);
 }
 
 static void test_active_command_lifecycle(void)
@@ -1354,6 +1626,7 @@ static void test_public_custom_pickup_trigger(void)
 	assert(PangeaScript_CallWeaponHitHook(&staleHit, &staleHitResult) == PANGEA_SCRIPT_BAD_ARGUMENT);
 	assert(PangeaScript_CallObjectTrigger(handle, &frame, 0, true));
 
+	assert(PangeaScript_UnregisterObject(playerHandle));
 	assert(remove(scriptPath) == 0);
 	assert(remove(configPath) == 0);
 	printf("Configured custom pickup trigger tests passed!\n");
@@ -1406,13 +1679,13 @@ static void test_public_trigger_contact_lifecycle(void)
 	assert(remove(path) == 0);
 }
 
-static void test_level_load_delivers_destroy_before_reset(void)
+static void test_level_load_preserves_initialized_objects(void)
 {
 	const char* path = "Data/Scripts/dist/level-load-cleanup-test.lua";
 	write_script(path,
 		"local destroyed = 0; return {"
-		" onObjectFrame=function(ctx) if ctx.event == 'destroy' then destroyed = destroyed + 1 end end,"
-		" onLevelLoad=function() assert(destroyed == 1) end"
+		" onObjectFrame=function(ctx) local state=pangea.object.state(ctx.object); if ctx.event == 'spawn' then state.initialized=true elseif ctx.event == 'update' then assert(state.initialized) elseif ctx.event == 'destroy' then destroyed = destroyed + 1 end end,"
+		" onLevelLoad=function() assert(destroyed == 0) end"
 		" }");
 	assert(PangeaScript_SetStartupScript(path) == PANGEA_SCRIPT_OK);
 	PangeaScriptVector3 position = {1, 2, 3};
@@ -1426,9 +1699,86 @@ static void test_level_load_delivers_destroy_before_reset(void)
 	PangeaScriptObjectHandle handle;
 	assert(PangeaScript_RegisterObject(&registration, &handle) == PANGEA_SCRIPT_OK);
 	PangeaScriptLevelContext level = {.levelNum = 2, .levelName = "next-level"};
+	PangeaScriptFrameContext frame = {.levelNum = 2};
+	assert(PangeaScript_CallObjectEvent(handle, &frame, "spawn") == PANGEA_SCRIPT_OK);
 	assert(PangeaScript_CallLevelHook(PANGEA_SCRIPT_HOOK_LEVEL_LOAD, &level) == PANGEA_SCRIPT_OK);
+	assert(PangeaScript_ObjectExists(handle));
+	assert(PangeaScript_CallObjectEvent(handle, &frame, "update") == PANGEA_SCRIPT_OK);
+	assert(PangeaScript_CallLevelHook(PANGEA_SCRIPT_HOOK_LEVEL_UNLOAD, &level) == PANGEA_SCRIPT_OK);
 	assert(!PangeaScript_ObjectExists(handle));
 	assert(PangeaScript_CallObjectEvent(handle, &(PangeaScriptFrameContext){.levelNum = 2}, "destroy") == PANGEA_SCRIPT_BAD_ARGUMENT);
+	assert(remove(path) == 0);
+}
+
+static void test_trigger_contact_retired_handles(void)
+{
+	const char* path = "Data/Scripts/dist/retired-trigger-contacts.lua";
+	write_script(path,
+		"local exits=0 return {onTriggerEnter=function(ctx) "
+		"if ctx.triggerId=='delete-in-global' then assert(pangea.object.delete(ctx.self)) end end, "
+		"onObjectFrame=function(ctx) "
+		"if ctx.event=='triggerEnter' and ctx.objectType=='delete-in-object' then assert(pangea.object.delete(ctx.object)) end "
+		"if ctx.event=='triggerExit' then exits=exits+1; "
+		"if ctx.objectType=='live-trigger' then assert(ctx.other and pangea.object.exists(ctx.other)) else assert(ctx.other==nil) end end end, "
+		"onFrame=function(ctx) assert(exits==ctx.frameNum) end}");
+	assert(PangeaScript_SetStartupScript(path) == PANGEA_SCRIPT_OK);
+	PangeaScript_ResetObjects();
+	const PangeaScriptObjectOps ops = {.getPosition = test_object_position, .deleteObject = test_delete_object};
+	PangeaScriptVector3 selfPosition = {1, 2, 3}, otherPosition = {4, 5, 6};
+	PangeaScriptObjectRegistration registration = {.nativeObject = &selfPosition, .ops = &ops,
+		.objectType = "retired-trigger", .capabilityLevel = PANGEA_SCRIPT_CAPABILITY_FULL};
+	int expectedExits = 0;
+	for (int mode = 0; mode < 6; mode++)
+	{
+		PangeaScript_ResetObjects();
+		registration.nativeObject = &selfPosition;
+		registration.objectType = mode == 4 ? "delete-in-global" : mode == 5 ? "delete-in-object" : "retired-trigger";
+		PangeaScriptObjectHandle self, other;
+		assert(PangeaScript_RegisterObject(&registration, &self) == PANGEA_SCRIPT_OK);
+		registration.nativeObject = &otherPosition;
+		registration.objectType = "contact-body";
+		assert(PangeaScript_RegisterObject(&registration, &other) == PANGEA_SCRIPT_OK);
+		PangeaScript_ClearLastError();
+		int errors = PangeaScript_GetErrorCount();
+		PangeaScriptFrameContext frame = {.levelNum = 1, .frameNum = 1};
+		assert(PangeaScript_CallObjectTriggerWithOther(self, &frame, 0, true, other));
+		if (mode < 4)
+		{
+			PangeaScriptObjectHandle retired = mode % 2 ? other : self;
+			if (mode < 2) assert(PangeaScript_DeleteObject(retired));
+			else assert(PangeaScript_UnregisterObject(retired));
+			registration.nativeObject = mode % 2 ? &otherPosition : &selfPosition;
+			registration.objectType = "replacement-body";
+			PangeaScriptObjectHandle replacement;
+			assert(PangeaScript_RegisterObject(&registration, &replacement) == PANGEA_SCRIPT_OK);
+			assert(replacement.id == retired.id && replacement.generation != retired.generation);
+			if (mode % 2) expectedExits++;
+		}
+		else assert(!PangeaScript_ObjectExists(self));
+		frame.frameNum = 2;
+		PangeaScript_ExpireTriggerContacts(&frame);
+		frame.frameNum = 20;
+		PangeaScript_ExpireTriggerContacts(&frame);
+		frame.frameNum = (unsigned int)expectedExits;
+		assert(PangeaScript_CallFrameHook(&frame) == PANGEA_SCRIPT_OK);
+		assert(PangeaScript_GetErrorCount() == errors && PangeaScript_GetStatusLastError()[0] == '\0');
+	}
+	PangeaScript_ResetObjects();
+	registration.nativeObject = &selfPosition;
+	registration.objectType = "live-trigger";
+	PangeaScriptObjectHandle self, other;
+	assert(PangeaScript_RegisterObject(&registration, &self) == PANGEA_SCRIPT_OK);
+	registration.nativeObject = &otherPosition;
+	registration.objectType = "contact-body";
+	assert(PangeaScript_RegisterObject(&registration, &other) == PANGEA_SCRIPT_OK);
+	PangeaScriptFrameContext frame = {.levelNum = 1, .frameNum = 1};
+	assert(PangeaScript_CallObjectTriggerWithOther(self, &frame, 0, true, other));
+	frame.frameNum = 4;
+	PangeaScript_ExpireTriggerContacts(&frame);
+	frame.frameNum = (unsigned int)++expectedExits;
+	assert(PangeaScript_CallFrameHook(&frame) == PANGEA_SCRIPT_OK);
+	assert(PangeaScript_ObjectExists(self) && PangeaScript_ObjectExists(other));
+	PangeaScript_ResetObjects();
 	assert(remove(path) == 0);
 }
 
@@ -1502,25 +1852,33 @@ static void test_public_player_gameplay_events(void)
 	playerContext.eventValue = -1;
 	assert(PangeaScript_CallPlayerEvent(&playerContext, "onLapComplete") == PANGEA_SCRIPT_BAD_ARGUMENT);
 	assert(PangeaScript_CallPlayerEvent(&playerContext, "onUnsupportedPlayerEvent") == PANGEA_SCRIPT_BAD_ARGUMENT);
-	write_script(path, "return { onDamage=function() return {damage=-1} end }");
-	assert(PangeaScript_Reload() == PANGEA_SCRIPT_OK);
-	assert(PangeaScript_CallDamageHook(&damageContext, &damageResult) == PANGEA_SCRIPT_RUNTIME_ERROR);
 	PangeaScriptLifecycleTrace trace;
 	PangeaScript_GetLifecycleTrace(&trace);
-	assert(trace.eventCount == 11 && trace.entryCount == 11 && !trace.overflow);
+	assert(trace.eventCount == 10 && trace.entryCount == 10 && !trace.overflow);
 	const char* expectedEvents[] = {
 		"damage", "damageApplied", "onPlayerSpawn", "onPlayerRespawn", "onDeath",
 		"onCheckpointReached", "onLapComplete", "onRaceFinish", "onObjectiveComplete",
-		"onUnsupportedPlayerEvent", "damage",
+		"onUnsupportedPlayerEvent",
 	};
-	for (int index = 0; index < 11; index++)
+	for (int index = 0; index < 10; index++)
 	{
 		PangeaScriptLifecycleTraceEntry entry;
 		assert(PangeaScript_GetLifecycleTraceEntry(index, &entry));
 		assert(strcmp(entry.eventId, expectedEvents[index]) == 0);
-		assert(strcmp(entry.applicationPhase, index < 2 || index == 10 ? "damage" : "callback") == 0);
+		assert(strcmp(entry.applicationPhase, index < 2 ? "damage" : "callback") == 0);
 		assert(entry.order == (uint32_t)index);
 	}
+	write_script(path, "return { onDamage=function() return {damage=-1} end }");
+	assert(PangeaScript_Reload() == PANGEA_SCRIPT_OK);
+	PangeaScript_ResetLifecycleTrace();
+	assert(PangeaScript_CallDamageHook(&damageContext, &damageResult) == PANGEA_SCRIPT_RUNTIME_ERROR);
+	PangeaScript_GetLifecycleTrace(&trace);
+	assert(trace.eventCount == 1 && trace.entryCount == 1 && !trace.overflow);
+	PangeaScriptLifecycleTraceEntry damageEntry;
+	assert(PangeaScript_GetLifecycleTraceEntry(0, &damageEntry));
+	assert(strcmp(damageEntry.eventId, "damage") == 0);
+	assert(strcmp(damageEntry.applicationPhase, "damage") == 0);
+	assert(damageEntry.status == PANGEA_SCRIPT_RUNTIME_ERROR);
 	assert(PangeaScript_UnregisterObject(handle));
 	assert(remove(path) == 0);
 }
@@ -1842,6 +2200,43 @@ static void test_public_network_gate(void)
 	assert(remove(path) == 0);
 }
 
+#ifdef __EMSCRIPTEN__
+int PangeaScript_ProbeScriptedObjectJS(const char* id, float x, float y, float z);
+
+static void test_controlled_probe_dispatches_update(void)
+{
+	const PangeaScriptGameInfo gameInfo = {.gameId = "ProbeTest", .gameName = "Controlled Probe"};
+	assert(PangeaScript_Init(&gameInfo) == PANGEA_SCRIPT_OK);
+	const char* path = "Data/Scripts/dist/controlled-object-probe.lua";
+	write_script(path,
+		"local spawned=0 local updated=0 local destroyed=0 return {onObjectFrame=function(ctx) "
+		"if ctx.event=='spawn' then spawned=spawned+1 "
+		"elseif ctx.event=='update' then updated=updated+1; "
+		"assert(pangea.object.setPositionOffsetResult(ctx.object,{x=0,y=0,z=0}).ok); "
+		"if ctx.objectType=='probe-failure' then error('controlled update failed') end; "
+		"if ctx.objectType=='probe-selfdelete' then assert(pangea.object.delete(ctx.object)) end "
+		"elseif ctx.event=='destroy' then destroyed=destroyed+1 end end, "
+		"onFrame=function(ctx) assert(spawned==ctx.frameNum and updated==ctx.frameNum and destroyed==ctx.frameNum) end}");
+	assert(PangeaScript_SetStartupScript(path) == PANGEA_SCRIPT_OK);
+	PangeaScript_ResetObjects();
+	assert(PangeaScript_ProbeScriptedObjectJS("probe-success", 1, 2, 3) == PANGEA_SCRIPT_OK);
+	assert(PangeaScript_GetRegisteredObjectCount() == 0);
+	PangeaScriptFrameContext frame = {.frameNum = 1};
+	assert(PangeaScript_CallFrameHook(&frame) == PANGEA_SCRIPT_OK);
+	int errors = PangeaScript_GetErrorCount();
+	assert(PangeaScript_ProbeScriptedObjectJS("probe-failure", 1, 2, 3) == PANGEA_SCRIPT_RUNTIME_ERROR);
+	assert(PangeaScript_GetRegisteredObjectCount() == 0 && PangeaScript_GetErrorCount() == errors + 1);
+	frame.frameNum = 2;
+	assert(PangeaScript_CallFrameHook(&frame) == PANGEA_SCRIPT_OK);
+	assert(PangeaScript_ProbeScriptedObjectJS("probe-selfdelete", 1, 2, 3) == PANGEA_SCRIPT_OK);
+	assert(PangeaScript_GetRegisteredObjectCount() == 0 && PangeaScript_GetErrorCount() == errors + 1);
+	frame.frameNum = 3;
+	assert(PangeaScript_CallFrameHook(&frame) == PANGEA_SCRIPT_OK);
+	assert(remove(path) == 0);
+	PangeaScript_Shutdown();
+}
+#endif
+
 static void test_startup_script_path_validation(void)
 {
 	assert(PangeaScript_SetStartupScript(NULL) == PANGEA_SCRIPT_BAD_ARGUMENT);
@@ -1854,6 +2249,7 @@ static void test_startup_script_path_validation(void)
 static void test_command_descriptors(void)
 {
 	static const char* expectedIds[] = {
+		"pangea.object.acquireControl", "pangea.object.releaseControl", "pangea.object.releaseOwnership",
 		"pangea.player.carry", "pangea.player.drop", "pangea.player.handover", "pangea.player.mount",
 		"pangea.player.dismount", "pangea.player.fire", "pangea.player.reload", "pangea.player.transform",
 		"pangea.player.respawn", "pangea.player.capture", "pangea.player.deliver", "pangea.player.resetCarried",
@@ -1867,6 +2263,7 @@ static void test_command_descriptors(void)
 		"pangea.object.setScriptControlled",
 		"pangea.object.setHealth",
 		"pangea.object.setDamage",
+		"pangea.object.setOpacity",
 		"pangea.player.setHealth",
 		"pangea.player.setLives",
 		"pangea.player.setScore",
@@ -1888,8 +2285,10 @@ static void test_command_descriptors(void)
 		"pangea.object.setCollisionEnabled",
 		"pangea.object.setActive",
 		"pangea.object.delete",
+		"pangea.combat.apply",
 	};
 	static const char* expectedCapabilities[] = {
+		"object-control-lease", "object-control-release", "object-owner-release",
 		"player-carry", "player-drop", "player-handover", "player-mount",
 		"player-dismount", "player-fire", "player-reload", "player-transform",
 		"player-respawn", "player-capture", "player-deliver", "player-resetCarried",
@@ -1903,6 +2302,7 @@ static void test_command_descriptors(void)
 		"object-setScriptControlled",
 		"object-setHealth",
 		"object-setDamage",
+		"object-opacity",
 		"player-health",
 		"player-lives",
 		"player-score",
@@ -1924,6 +2324,7 @@ static void test_command_descriptors(void)
 		"object-collision",
 		"object-activation",
 		"object-delete",
+		"scripted-combat",
 	};
 	const int expectedCount = sizeof(expectedIds) / sizeof(expectedIds[0]);
 	assert(sizeof(expectedIds) / sizeof(expectedIds[0]) == sizeof(expectedCapabilities) / sizeof(expectedCapabilities[0]));
@@ -1939,7 +2340,7 @@ static void test_command_descriptors(void)
 		assert(strcmp(descriptor->authority, "disabled-network") == 0);
 		assert(strcmp(descriptor->applicationPhase, "callback") == 0);
 		assert(descriptor->validation != NULL && descriptor->validation[0] != '\0');
-		if (index < PANGEA_SCRIPT_OP_COUNT)
+		if (index >= 3 && index < PANGEA_SCRIPT_OP_COUNT + 3)
 		{
 			assert(strstr(descriptor->validation, "advertised native action") != NULL);
 			assert(strstr(descriptor->validation, "valid operation options") != NULL);
@@ -2069,6 +2470,24 @@ static void test_native_registration_metadata(void)
 	PangeaScriptNativeItem invalidBatch[] = {items[0], items[0]};
 	assert(PangeaScript_RegisterNativeItems(invalidBatch, 2) == PANGEA_SCRIPT_CONFIG_ERROR);
 	assert(PangeaScript_GetNativeItemCount() == 2);
+	PangeaScriptNativeItem largeRegistry[256];
+	char registryIds[256][24];
+	PangeaScriptNativeActorRequirements actorRequirements = {.skeletonType = 9, .levelNum = 0};
+	for (int index = 0; index < 256; index++)
+	{
+		(void)snprintf(registryIds[index], sizeof(registryIds[index]), "native.item%d", index);
+		largeRegistry[index] = (PangeaScriptNativeItem){.id = registryIds[index], .nativeType = index,
+			.category = "enemy", .dependencySummary = "native actor assets",
+			.actorRequirements = index == 200 ? &actorRequirements : NULL};
+	}
+	assert(PangeaScript_RegisterNativeItems(largeRegistry, 256) == PANGEA_SCRIPT_OK);
+	assert(PangeaScript_GetNativeItemCount() == 256);
+	assert(PangeaScript_ResolveNativeItemType("native.item200") == 200);
+	actorRequirements.skeletonType = 1;
+	assert(PangeaScript_GetNativeItem(200)->actorRequirements->skeletonType == 9);
+	assert(PangeaScript_RegisterNativeItems(largeRegistry, 257) == PANGEA_SCRIPT_BAD_ARGUMENT);
+	assert(strstr(PangeaScript_GetLastError(), "count 257") != NULL);
+	assert(PangeaScript_GetNativeItemCount() == 256);
 	assert(PangeaScript_RegisterNativeItems(NULL, 0) == PANGEA_SCRIPT_OK);
 	assert(PangeaScript_GetNativeItemCount() == 0);
 	assert(PangeaScript_RegisterNativeItems(items, 2) == PANGEA_SCRIPT_OK);
@@ -2137,12 +2556,13 @@ static void test_default_persistence_fallback(const PangeaScriptGameInfo* source
 	fallbackGameInfo.loadPersistent = NULL;
 	fallbackGameInfo.savePersistent = NULL;
 	assert(PangeaScript_Init(&fallbackGameInfo) == PANGEA_SCRIPT_OK);
-	write_script("Data/Scripts/dist/default-persistence.lua", "local pangea = require('pangea')\nassert(pangea.persistence.set('fallback', 3, 'native-file'))\nreturn {}\n");
+	write_script("Data/Scripts/dist/default-persistence.lua", "local pangea = require('pangea')\nreturn {onLevelStart=function() assert(pangea.persistence.set('fallback', 3, 'native-file')) end}\n");
 	PangeaScriptStatus startupStatus = PangeaScript_SetStartupScript("Data/Scripts/dist/default-persistence.lua");
 	assert(startupStatus == PANGEA_SCRIPT_OK);
+	PangeaScriptLevelContext context = {0};
+	assert(PangeaScript_CallLevelHook(PANGEA_SCRIPT_HOOK_LEVEL_START, &context) == PANGEA_SCRIPT_OK);
 	write_script("Data/Scripts/dist/default-persistence.lua", "local pangea = require('pangea')\nassert(pangea.persistence.get('fallback', 3) == 'native-file')\nreturn {onLevelStart=function() assert(pangea.persistence.delete('fallback')) end}\n");
 	assert(PangeaScript_Reload() == PANGEA_SCRIPT_OK);
-	PangeaScriptLevelContext context = {0};
 	assert(PangeaScript_CallLevelHook(PANGEA_SCRIPT_HOOK_LEVEL_START, &context) == PANGEA_SCRIPT_OK);
 	(void)error;
 	(void)errorCapacity;
@@ -2188,7 +2608,7 @@ int main(void)
 		"local pangea = require('pangea')\n"
 		"assert(os == nil and io == nil and debug == nil and math.random == nil)\n"
 		"local capabilities = pangea.api.capabilities()\n"
-		"assert(capabilities.contractVersion == 1 and capabilities.apiVersion == 1 and capabilities.objectMutation and capabilities.events and capabilities.timers)\n"
+		"assert(capabilities.contractVersion == 2 and capabilities.apiVersion == 1 and capabilities.objectMutation and capabilities.events and capabilities.timers)\n"
 		"assert(capabilities.terrainItems and capabilities.splineItems and capabilities.mapItems)\n"
 		"assert(not capabilities.pickupScoreEffects)\n"
 		"assert(not capabilities.weaponScoreEffects)\n"
@@ -2329,14 +2749,18 @@ int main(void)
 	test_lifecycle_name("MightyMike", "onAreaStart");
 	test_shutdown_lifecycle();
 	test_public_host_failure_recovery();
+	test_config_reload_preserves_native_bodies();
+	test_config_reload_is_atomic(&gameInfo);
 	test_public_network_gate();
 	test_public_object_lifecycle();
 	test_atomic_checkpoint_failure();
 	test_public_owned_child_cleanup();
-	test_level_load_delivers_destroy_before_reset();
+	test_owned_child_cascade_cleanup(&gameInfo);
+	test_level_load_preserves_initialized_objects();
 	test_native_save_load_hooks();
 	test_public_custom_pickup_trigger();
 	test_public_trigger_contact_lifecycle();
+	test_trigger_contact_retired_handles();
 	test_public_player_gameplay_events();
 	test_public_lifecycle_self_removal();
 	test_direct_delete_delivers_destroy();
@@ -2347,6 +2771,9 @@ int main(void)
 	test_lifecycle_cleanup_without_position();
 	test_public_fallback_spawn_callback();
 	test_startup_script_path_validation();
+#ifdef __EMSCRIPTEN__
+	test_controlled_probe_dispatches_update();
+#endif
 	puts("Lua backend integration tests passed");
 	return 0;
 }

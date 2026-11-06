@@ -96,7 +96,7 @@ enum
 typedef struct
 {
 	uint32_t	type;								// geometry type
-	uint32_t	numMaterials;						// # material layers
+	int32_t		numMaterials;						// # material layers
 	uint32_t	layerMaterialNum[MAX_MULTITEXTURE_LAYERS];	// index into material list
 	uint32_t	flags;								// flags
 	uint32_t	numPoints;							// (if applicable)

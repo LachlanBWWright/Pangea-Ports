@@ -34,6 +34,7 @@ extern	void AllocSkeletonDefinitionMemory(SkeletonDefType *skeleton);
 extern	void InitSkeletonManager(void);
 void LoadASkeleton(Byte num);
 Boolean IsSkeletonTypeLoaded(short skeletonType);
+Boolean IsSkeletonAnimationValid(int skeletonType, int animation);
 Boolean LoadCustomSkeleton(Byte num, FSSpec* skeletonSpec, FSSpec* modelSpec);
 extern	void FreeSkeletonFile(Byte skeletonType);
 extern	void FreeAllSkeletonFiles(short skipMe);

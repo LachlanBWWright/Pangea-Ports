@@ -17,6 +17,7 @@
 extern "C"
 {
 	#include "game.h"
+	#include "directplayers.h"
 
 	SDL_Window* gSDLWindow = nullptr;
 	FSSpec gDataSpec;
@@ -24,6 +25,7 @@ extern "C"
 
 	// Command-line options for direct level loading (used by WebAssembly / level editor)
 	int gCmdLevelNum = -1;						// -1 = not specified; otherwise, jump to this level directly
+	int gCmdPlayerCount = 1;
 	char gCmdTerrainOverridePath[512] = "";		// if set, override terrain file for the current level
 	FSSpec gCmdTerrainOverrideSpec = {0};		// FSSpec equivalent of gCmdTerrainOverridePath (set during Boot)
 
@@ -102,6 +104,7 @@ tryAgain:
 // Parse --level <n> and --terrain-override <path> from argv
 static void ParseCommandLineArgs(int argc, char** argv)
 {
+	bool hasPlayersArgument = false;
 	for (int i = 1; i < argc; i++)
 	{
 		if (SDL_strcmp(argv[i], "--level") == 0 && i + 1 < argc)
@@ -113,6 +116,11 @@ static void ParseCommandLineArgs(int argc, char** argv)
 				gCmdLevelNum = -1;
 			}
 		}
+		else if (SDL_strcmp(argv[i], "--players") == 0 && i + 1 < argc)
+		{
+			gCmdPlayerCount = ParseDirectPlayerCount(argv[++i]);
+			hasPlayersArgument = true;
+		}
 		else if (SDL_strcmp(argv[i], "--terrain-override") == 0 && i + 1 < argc)
 		{
 			SDL_strlcpy(gCmdTerrainOverridePath, argv[++i], sizeof(gCmdTerrainOverridePath));
@@ -121,6 +129,10 @@ static void ParseCommandLineArgs(int argc, char** argv)
 	}
 
 #ifdef __EMSCRIPTEN__
+	if (!hasPlayersArgument)
+		gCmdPlayerCount = EM_ASM_INT({
+			return new URLSearchParams(window.location.search).get('players') === '2' ? 2 : 1;
+		});
 	// Also read level number from JavaScript (URL query parameter '?level=N')
 	if (gCmdLevelNum < 0)
 	{
@@ -153,6 +165,7 @@ static void ParseCommandLineArgs(int argc, char** argv)
 		free(terrainPath);
 	}
 #endif
+	(void)hasPlayersArgument;
 }
 
 static void Boot(int argc, char** argv)

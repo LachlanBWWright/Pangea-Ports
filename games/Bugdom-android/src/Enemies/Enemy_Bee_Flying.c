@@ -85,12 +85,12 @@ ObjNode	*newObj;
 
 	if (LevelMetadataProfileIs("level.flyingBeeSetup", "hive", gRealLevel == LEVEL_NUM_HIVE))
 	{
-		if (gNumEnemyOfKind[ENEMY_KIND_FLYINGBEE] >= MAX_FLYINGBEE)						// keep from getting absurd
+		if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemyOfKind[ENEMY_KIND_FLYINGBEE] >= MAX_FLYINGBEE)						// keep from getting absurd
 			return(false);
 	}
 	else
 	{
-		if (gNumEnemyOfKind[ENEMY_KIND_FLYINGBEE] >= MAX_FLYINGBEE2)						// keep from getting absurd
+		if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemyOfKind[ENEMY_KIND_FLYINGBEE] >= MAX_FLYINGBEE2)						// keep from getting absurd
 			return(false);
 	}
 
@@ -164,7 +164,7 @@ Boolean MakeFlyingBee(TQ3Point3D *where)
 {
 ObjNode	*newObj;
 
-	if (gNumEnemyOfKind[ENEMY_KIND_FLYINGBEE] >= MAX_FLYINGBEE)						// keep from getting absurd
+	if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemyOfKind[ENEMY_KIND_FLYINGBEE] >= MAX_FLYINGBEE)						// keep from getting absurd
 		return(false);
 
 				/* MAKE DEFAULT SKELETON ENEMY */
@@ -526,6 +526,9 @@ static void  MoveFlyingBee_Dead(ObjNode *theNode)
 
 Boolean KillFlyingBee(ObjNode *theNode, float dx, float dy, float dz)
 {
+#ifdef PANGEA_ENABLE_SCRIPTING
+	PangeaScript_MarkObjectDead((PangeaScriptObjectHandle){theNode->ScriptObjectID, theNode->ScriptObjectGeneration});
+#endif
 	(void) dx;
 	(void) dy;
 	(void) dz;

@@ -154,7 +154,6 @@ Boolean			flag;
 				}
 				if (BugdomScript_OnSplineItem(itemPtr, gRealLevel, (int)s))
 				{
-					itemPtr->flags |= ITEM_FLAGS_INUSE;
 					continue;
 				}
 #endif

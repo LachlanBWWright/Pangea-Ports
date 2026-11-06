@@ -93,12 +93,12 @@ Boolean AddEnemy_Mantis(TerrainItemEntryType *itemPtr, long x, long z)
 ObjNode	*newObj;
 int		i;
 
-	if (gNumEnemies >= gMaxEnemies)								// keep from getting absurd
+	if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemies >= gMaxEnemies)
 		return(false);
 
 	if (!(itemPtr->parm[3] & 1))								// see if always add
 	{
-		if (gNumEnemyOfKind[ENEMY_KIND_MANTIS] >= MAX_MANTISS)
+		if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemyOfKind[ENEMY_KIND_MANTIS] >= MAX_MANTISS)
 			return(false);
 	}
 

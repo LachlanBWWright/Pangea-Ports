@@ -59,7 +59,7 @@ Boolean AddEnemy_GBear(ObjectEntryType *itemPtr)
 {
 register	ObjNode		*newObj;
 
-	if (gNumEnemies >= MAX_ENEMIES)				// check # enemies
+	if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemies >= MAX_ENEMIES)
 		return(false);
 
 	newObj = MakeNewShape(GroupNum_RedGummy,ObjType_RedGummy,SUB_WALK_RIGHT,itemPtr->x,
@@ -202,7 +202,7 @@ short			i;
 
 	for (i=0; i < 3; i++)
 	{
-		if (gNumEnemies >= (MAX_ENEMIES+3))				// check # enemies
+		if (PANGEA_ENABLE_ENEMY_LIMITS && gNumEnemies >= (MAX_ENEMIES+3))
 			return;
 
 		newObj = MakeNewShape(GroupNum_RedGummy,ObjType_RedGummy,SUB_TINY_RIGHT,gX.Int,

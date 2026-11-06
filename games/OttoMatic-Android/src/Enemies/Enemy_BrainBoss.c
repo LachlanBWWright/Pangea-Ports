@@ -970,6 +970,9 @@ static Boolean HurtBrainBoss(ObjNode *enemy, float damage)
 
 static void KillBrainBoss(ObjNode *enemy)
 {
+#ifdef PANGEA_ENABLE_SCRIPTING
+	PangeaScript_MarkObjectDead((PangeaScriptObjectHandle){enemy->ScriptObjectID, enemy->ScriptObjectGeneration});
+#endif
 	SpewAtoms(&enemy->Coord, 1,0, 10, false);
 
 	PlayEffect_Parms3D(EFFECT_BRAINBOSSDIE, &enemy->Coord, NORMAL_CHANNEL_RATE, 2.0f);
@@ -1061,16 +1064,9 @@ static void MoveBrainAlienPort(ObjNode *theNode)
 
 			/* SEE IF TOO MANY ELITES ALREADY */
 
-	if (gG4)
-	{
-		if (gNumEnemyOfKind[ENEMY_KIND_ELITEBRAINALIEN] > 4)
-			return;
-	}
-	else
-	{
-		if (gNumEnemyOfKind[ENEMY_KIND_ELITEBRAINALIEN] > 3)
-			return;
-	}
+	if (PANGEA_ENABLE_ENEMY_LIMITS &&
+		gNumEnemyOfKind[ENEMY_KIND_ELITEBRAINALIEN] > (gG4 ? 4 : 3))
+		return;
 
 
 				/* SEE IF MAKE NEW ELITE BRAIN ALIEN */
