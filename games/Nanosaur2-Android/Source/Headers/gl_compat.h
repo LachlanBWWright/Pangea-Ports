@@ -11,6 +11,7 @@
 // mode (glBegin/glEnd) is emulated by buffering vertices and flushing on glEnd.
 
 #pragma once
+#include <stddef.h>
 
 #if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
 
@@ -18,6 +19,8 @@ static inline void COMPAT_GL_InvalidateCachePtr(const void *ptr)
 {
     (void) ptr;
 }
+static inline void COMPAT_GL_ReleaseCachePtr(const void *ptr) { (void)ptr; }
+static inline size_t COMPAT_GL_CacheBytes(void) { return 0; }
 
 #else
 
@@ -231,6 +234,8 @@ void glDrawArrays(GLenum mode, GLint first, GLsizei count);
 // previously registered in the draw cache.  Failure to call this will cause
 // the draw cache to serve stale VBO data from a previous frame.
 void COMPAT_GL_InvalidateCachePtr(const void *ptr);
+void COMPAT_GL_ReleaseCachePtr(const void *ptr);
+size_t COMPAT_GL_CacheBytes(void);
 
 // glBindTexture intercept: tracks bound texture per unit for software state.
 void glBindTexture(GLenum target, GLuint texture);

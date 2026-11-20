@@ -17,6 +17,14 @@ bool PangeaScript_HasObjectControl(PangeaScriptObjectHandle handle, uint32_t tok
 	return object && token && object->controlToken == token;
 }
 
+void PangeaScript_ClearObjectOwnership(PangeaScriptObjectHandle handle)
+{
+	RegisteredObject* object=resolve_registered_object(handle);
+	if (!object) return;
+	object->hasOwner=false;
+	object->owner=(PangeaScriptObjectHandle){0};
+}
+
 bool PangeaScript_ReleaseObjectOwnership(PangeaScriptObjectHandle handle)
 {
 	RegisteredObject* object = resolve_object(handle);

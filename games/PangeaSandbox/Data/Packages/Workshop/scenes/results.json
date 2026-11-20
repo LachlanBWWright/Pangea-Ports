@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "terrain": { "samplesX": 2, "samplesZ": 2, "sizeX": 1000, "sizeZ": 1000, "chunkSize": 500, "cellsPerChunk": 8,
+    "heights": [0,30,30,0] },
+  "colliders": [],
+  "assets": []
+}

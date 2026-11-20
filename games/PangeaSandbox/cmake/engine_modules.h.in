@@ -1,0 +1,7 @@
+#pragma once
+#include <stddef.h>
+typedef struct { const char* name; const char* source; size_t length; } SandboxBuiltinModule;
+static const SandboxBuiltinModule sandboxBuiltinModules[]={
+@ENGINE_MODULE_DATA@
+{NULL,NULL,0}
+};

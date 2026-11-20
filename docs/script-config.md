@@ -76,6 +76,7 @@ they are not automatically native collision categories.
 | `nativeDisplayGroup` | `group` (`global` or `levelSpecific`), `modelObject`, `scale`, `slot` |
 | `customDisplayGroup` | `modelPath`, `modelObject`, `scale`, `slot` |
 | `nativeSkeleton` | `skeletonType`, numeric `initialAnimation`, `animationSpeed`, `scale`, `slot` |
+| `nativeActor` | Otto native enemy `spawnId`, relative `scale`; retains the native constructor, movement, collision and combat callbacks |
 | `customSkeleton` | `modelPath`, `skeletonPath`, named `animations` mapping, named `initialAnimation`, `animationSpeed`, `scale`, `slot` |
 
 Native models and skeleton indices depend on the selected game's loaded asset
@@ -133,16 +134,22 @@ Bugdom 2's supported skeleton IDs are `skipExplore`, `skipTunnel`, `skipTitle`,
 | `config/objects.json` | Editor game-wide custom definitions |
 | `config/params.json` | Editor parameter metadata; not automatically injected into Lua |
 | `config/bindings/level-N.json` | Editor native-item assignments/signatures |
-| `config/placements/level-N.json` | Editor custom-instance positions |
+| `config/placements/level-N.json` | Editor custom-instance positions and named behavior overrides |
 | `config/manifest.json` | Package count/hash and version metadata |
 | `assets/**` | Validated uploaded native assets and retained conversion sources |
 | Declaration/IDE support files | Generated LuaLS annotations and external editing configuration |
 
 The native host does not independently read editor bindings/placements/params
 sidecars. The editor generates Lua routing/spawns and runtime config from them.
-Placements currently include only identity, label, object ID, level key and
-position. There is no current placement schema for rotation, scale overrides,
-or per-instance parameter values.
+Placements include identity, label, object ID, level key, position and optional
+`parameterOverrides`. Definitions may declare `parameterDefinitions` with
+`number`, `boolean` or `enum` kinds, typed `defaultValue` values and named
+controls. The generated dispatcher resolves valid placement values over the
+definition defaults and supplies a fresh `self.parameters` snapshot on each
+callback. Dynamically spawned objects receive defaults. The values are captured
+by object generation, so another placement or a nested spawn cannot overwrite
+them. The native host does not need to parse the editor parameter schema.
+Rotation and scale overrides are not placement fields.
 
 The workspace is a game-keyed Jotai store: definitions, source and parameter
 metadata are shared by that game's levels. Assignments, replacements and

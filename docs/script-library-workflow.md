@@ -24,6 +24,29 @@ pack prefix such as `mypack.lantern`; keep each definition's `exportName` aligne
 with its Lua export. Renaming a label is different from changing identity.
 An ID change adds another definition rather than migrating existing placements.
 
+## Computed module names
+
+Literal `require("helpers.glow")` dependencies are collected automatically.
+For computed names, open **Lua source → Dynamic module dependencies** and select
+every module the file may load. The picker writes source declarations, so IDE
+updates, workspace backups, shared libraries and object bundles preserve them:
+
+```lua
+---@dependency helpers.glow
+---@dependency helpers.pulse
+local name = usePulse and "helpers.pulse" or "helpers.glow"
+local helper = require(name)
+```
+
+IDE authors can edit those declarations directly. Use one dotted module name per
+annotation. Declarations are packaging metadata; they do not execute a module or
+change Lua's `require` behavior. Export follows both literal and declared
+dependencies recursively. Repeated references and cycles are collected once;
+this does not make cyclic Lua initialization safe. Missing modules and malformed
+names fail export/import instead of silently producing an incomplete package.
+When importing selected library changes, also select each required helper unless
+it already exists in the workspace. The source picker marks missing declarations.
+
 Library export includes custom definitions, materialized behavior templates,
 their Lua, helper modules, parameter metadata, assets and IDE support. It excludes
 level assignments, native bindings/replacements, placements, generated dispatcher
@@ -96,6 +119,20 @@ definition changes together when export names change. Required missing sources
 or assets prevent a partial definition import from applying. Deletions are
 not inferred from absent library files or records.
 
+Editable project asset attachments follow accepted object and runtime-asset
+changes. Rejecting an unrelated object's changes does not restore its attached
+asset record. When a matching asset revision already exists and authoring
+sources were omitted, its existing source link is retained. Included sources
+must contain their declared dependencies. Different revisions still require
+explicit resolution or a fresh project; the import does not overwrite them.
+
+While editable assets are being restored, the review cannot be applied twice
+or dismissed. Unrelated workspace edits are retained when the merge completes.
+If selected content or the active project/level changes during restoration,
+review the import again. Desktop asset restoration is a separate project save;
+if workspace application is interrupted afterward, those restored records may
+remain available for a retry.
+
 Existing module order is retained. Newly imported modules follow the library's
 `moduleOrder`, followed by any remaining new sources. A merge does not reorder
 existing modules; make shared initialization explicit rather than relying on
@@ -130,7 +167,9 @@ projects. Libraries are imported snapshots with stable IDs, not version-pinned
 dependencies or automatically linked external files. Use Git tags/commits to
 identify released library versions and backups to isolate unrelated projects.
 
-There is no folder watcher, automatic disk write-back, three-way merge, automatic
-deletion/rename migration or headless pack build command. The editor's build/test
-loop remains necessary. These are distinct follow-up capabilities; ZIP sharing
-alone should not be described as live IDE synchronization.
+Browser folder imports have no watcher or automatic disk write-back. Desktop
+projects separately support opening an external editor and reloading saved Lua
+changes while the workspace is clean. Neither workflow supplies three-way
+merging, automatic deletion/rename migration or a headless pack build command.
+The editor's build/test loop remains necessary; ZIP sharing alone is not live
+IDE synchronization.

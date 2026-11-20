@@ -1,0 +1,12 @@
+local importer = require("world.pangea")
+local geometry = require("world.geometry")
+local textures = require("world.textures")
+local fonts = require("font_atlas")
+assert(type(importer.load) == "function" and type(geometry.terrain) == "function")
+assert(type(textures.rgb555) == "function" and type(fonts.load) == "function")
+assert(not pcall(require, "../world/pangea"))
+assert(not pcall(require, "world..pangea"))
+assert(not pcall(require, ".world.pangea"))
+assert(not pcall(require, "world.pangea."))
+assert(not pcall(require, "definitely_missing_engine_module"))
+return {}

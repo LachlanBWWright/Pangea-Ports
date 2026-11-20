@@ -179,7 +179,9 @@ static void test_game_lifecycle(const GameSampleCase* game, PangeaScriptBackend*
 		modeAssertions,
 		game->completeHook,
 		game->unloadHook);
-	const char* lifecyclePath = "pangea-game-lifecycle-sample.lua";
+	char lifecyclePath[128];
+	int pathLength=snprintf(lifecyclePath,sizeof(lifecyclePath),"pangea-game-lifecycle-sample-%s.lua",game->gameId);
+	assert(pathLength>0 && (size_t)pathLength<sizeof(lifecyclePath));
 	write_text_file(lifecyclePath, source);
 	PangeaScriptStatus loadStatus = PangeaScript_SetStartupScript(lifecyclePath);
 	if (loadStatus != PANGEA_SCRIPT_OK) fprintf(stderr, "runtime API fixture failed to load: %s\n", error);
@@ -392,7 +394,9 @@ static void test_custom_object_sample(const GameSampleCase* game, PangeaScriptBa
 
 static void test_public_object_lifecycle(const GameSampleCase* game)
 {
-	const char* scriptPath = "pangea-sample-lifecycle.lua";
+	char scriptPath[128];
+	int pathLength=snprintf(scriptPath,sizeof(scriptPath),"pangea-sample-lifecycle-%s.lua",game->gameId);
+	assert(pathLength>0 && (size_t)pathLength<sizeof(scriptPath));
 	const char* source =
 		"return { onObjectFrame = function(ctx)"
 		" local source = pangea.object.source(ctx.object)"

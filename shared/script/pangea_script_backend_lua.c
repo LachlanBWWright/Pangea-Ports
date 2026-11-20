@@ -80,6 +80,7 @@ struct PangeaScriptBackend
 {
 	lua_State* lua;
 	PangeaScriptGameInfo gameInfo;
+	PangeaScriptRuntimeLimits limits;
 	int entryReference;
 	size_t allocatedBytes;
 	size_t memoryLimitBytes;
@@ -146,6 +147,27 @@ enum
 	PANGEA_LUA_API_VERSION = PANGEA_SCRIPT_API_VERSION,
 	PANGEA_LUA_MIN_API_VERSION = PANGEA_SCRIPT_API_VERSION,
 };
+
+static PangeaScriptRuntimeLimits runtime_limits(const PangeaScriptGameInfo* info)
+{
+	PangeaScriptRuntimeLimits limits={PANGEA_LUA_MEMORY_LIMIT,PANGEA_LUA_LOAD_BUDGET,PANGEA_LUA_EVENT_BUDGET,PANGEA_LUA_FRAME_BUDGET,PANGEA_LUA_AGGREGATE_FRAME_BUDGET};
+	if (!info->getRuntimeLimits) return limits;
+	PangeaScriptRuntimeLimits requested=info->getRuntimeLimits();
+	if (requested.memoryBytes<1024u*1024u || requested.memoryBytes>512u*1024u*1024u ||
+		requested.loadInstructions<1000 || requested.loadInstructions>500000000 || requested.eventInstructions<1000 || requested.eventInstructions>500000000 ||
+		requested.frameInstructions<1000 || requested.frameInstructions>5000000 || requested.aggregateFrameInstructions<requested.frameInstructions || requested.aggregateFrameInstructions>50000000)
+		return limits;
+	return requested;
+}
+
+static int instruction_limit(const PangeaScriptBackend* backend,int budget)
+{
+	if (!backend) return budget;
+	if (budget==PANGEA_LUA_LOAD_BUDGET) return backend->limits.loadInstructions;
+	if (budget==PANGEA_LUA_EVENT_BUDGET) return backend->limits.eventInstructions;
+	if (budget==PANGEA_LUA_FRAME_BUDGET) return backend->limits.frameInstructions;
+	return budget;
+}
 
 #include "pangea_script_backend_inspector.inc"
 
@@ -306,7 +328,7 @@ static int protected_call(lua_State* lua, int arguments, int results, int budget
 	backend->lastHookExecuted = true;
 	lua_Hook previousHook=lua_gethook(lua);
 	int previousMask=lua_gethookmask(lua), previousCount=lua_gethookcount(lua);
-	if (!backend->callbackDepth) backend->remainingInstructions=budget;
+	if (!backend->callbackDepth) backend->remainingInstructions=instruction_limit(backend,budget);
 	backend->callbackDepth++;
 	lua_pushcfunction(lua,dispatch_callback);
 	lua_insert(lua,functionIndex);
@@ -3135,7 +3157,7 @@ static PangeaScriptStatus resume_task(PangeaScriptBackend* backend, int taskInde
 	backend->lastHookExecuted = true;
 	int resultCount = 0;
 	backend->tasks[taskIndex].running = true;
-	if (!backend->callbackDepth) backend->remainingInstructions=PANGEA_LUA_EVENT_BUDGET;
+	if (!backend->callbackDepth) backend->remainingInstructions=backend->limits.eventInstructions;
 	backend->callbackDepth++;
 	/* Retain the hook after yielding: scripts can directly resume saved threads. */
 	lua_sethook(thread, instruction_budget_hook, LUA_MASKCOUNT, 100);
@@ -3417,11 +3439,11 @@ static int lua_capabilities(lua_State* lua)
 	lua_pushboolean(lua, backend->gameInfo.capabilities.playerForm); lua_setfield(lua, -2, "playerForm");
 	lua_pushboolean(lua, backend->gameInfo.setPlayerHealth != NULL || backend->gameInfo.setPlayerLives != NULL || backend->gameInfo.setPlayerScore != NULL || backend->gameInfo.setPlayerWeaponQuantity != NULL || backend->gameInfo.setPlayerKey != NULL || backend->gameInfo.setPlayerCloverCount != NULL || backend->gameInfo.setPlayerShieldActive != NULL || backend->gameInfo.setPlayerInvulnerable != NULL || backend->gameInfo.setPlayerPosition != NULL || backend->gameInfo.setPlayerVelocity != NULL || backend->gameInfo.setPlayerForm != NULL); lua_setfield(lua, -2, "playerCommands");
 	lua_pushboolean(lua, backend->gameInfo.setPlayerInvulnerable != NULL); lua_setfield(lua, -2, "playerInvulnerability");
-	lua_pushinteger(lua, PANGEA_LUA_MEMORY_LIMIT); lua_setfield(lua, -2, "memoryLimitBytes");
-	lua_pushinteger(lua, PANGEA_LUA_LOAD_BUDGET); lua_setfield(lua, -2, "loadInstructionBudget");
-	lua_pushinteger(lua, PANGEA_LUA_EVENT_BUDGET); lua_setfield(lua, -2, "eventInstructionBudget");
-	lua_pushinteger(lua, PANGEA_LUA_FRAME_BUDGET); lua_setfield(lua, -2, "frameInstructionBudget");
-	lua_pushinteger(lua, PANGEA_LUA_AGGREGATE_FRAME_BUDGET); lua_setfield(lua, -2, "aggregateFrameInstructionBudget");
+	lua_pushinteger(lua, backend->limits.memoryBytes); lua_setfield(lua, -2, "memoryLimitBytes");
+	lua_pushinteger(lua, backend->limits.loadInstructions); lua_setfield(lua, -2, "loadInstructionBudget");
+	lua_pushinteger(lua, backend->limits.eventInstructions); lua_setfield(lua, -2, "eventInstructionBudget");
+	lua_pushinteger(lua, backend->limits.frameInstructions); lua_setfield(lua, -2, "frameInstructionBudget");
+	lua_pushinteger(lua, backend->limits.aggregateFrameInstructions); lua_setfield(lua, -2, "aggregateFrameInstructionBudget");
 	lua_pushinteger(lua, PANGEA_SCRIPT_TIMER_CAPACITY); lua_setfield(lua, -2, "timerLimit");
 	lua_pushinteger(lua, (lua_Integer)(sizeof(backend->tasks) / sizeof(backend->tasks[0]))); lua_setfield(lua, -2, "taskLimit");
 	lua_pushinteger(lua, PANGEA_SCRIPT_EVENT_CAPACITY); lua_setfield(lua, -2, "subscriptionLimit");
@@ -3567,6 +3589,21 @@ static void push_supported_hooks(lua_State* lua, const char* gameId)
 #include "pangea_spatial_lua.inc"
 #include "pangea_encounter_services_lua.inc"
 
+static void push_game_hooks(lua_State* lua,const PangeaScriptGameInfo* game)
+{
+	if (!game->supportedHooks || game->supportedHookCount<=0 || game->supportedHookCount>64)
+	{
+		push_supported_hooks(lua,game->gameId);
+		return;
+	}
+	lua_createtable(lua,game->supportedHookCount,0);
+	for (int i=0;i<game->supportedHookCount;i++)
+	{
+		lua_pushstring(lua,game->supportedHooks[i]);
+		lua_rawseti(lua,-2,i+1);
+	}
+}
+
 static void install_pangea(PangeaScriptBackend* backend)
 {
 	lua_State* lua = backend->lua;
@@ -3598,7 +3635,7 @@ static void install_pangea(PangeaScriptBackend* backend)
 	lua_createtable(lua, 0, 3); set_backend_function(lua, "number", lua_random_number, backend); set_backend_function(lua, "integer", lua_random_integer, backend); set_backend_function(lua, "seed", lua_random_seed, backend); lua_setfield(lua, -2, "random");
 	lua_createtable(lua, 0, 3); set_backend_function(lua, "get", lua_persistence_get, backend); set_backend_function(lua, "set", lua_persistence_set, backend); set_backend_function(lua, "delete", lua_persistence_delete, backend); lua_setfield(lua, -2, "persistence");
 	lua_createtable(lua, 0, 28); set_backend_function(lua, "count", lua_player_count, backend); set_backend_function(lua, "get", lua_player_get, backend); set_backend_function(lua, "raceResults", lua_player_race_results, backend); set_backend_function(lua, "objectiveResults", lua_player_objective_results, backend); set_backend_function(lua, "checkpointResults", lua_player_checkpoint_results, backend); set_backend_function(lua, "setHealth", lua_player_set_health, backend); set_backend_function(lua, "setHealthResult", lua_player_set_health_result, backend); set_backend_function(lua, "setLives", lua_player_set_lives, backend); set_backend_function(lua, "setLivesResult", lua_player_set_lives_result, backend); set_backend_function(lua, "setScore", lua_player_set_score, backend); set_backend_function(lua, "setScoreResult", lua_player_set_score_result, backend); set_backend_function(lua, "setWeaponQuantity", lua_player_set_weapon_quantity, backend); set_backend_function(lua, "setWeaponQuantityResult", lua_player_set_weapon_quantity_result, backend); set_backend_function(lua, "setKey", lua_player_set_key, backend); set_backend_function(lua, "setKeyResult", lua_player_set_key_result, backend); set_backend_function(lua, "setCloverCount", lua_player_set_clover_count, backend); set_backend_function(lua, "setCloverCountResult", lua_player_set_clover_count_result, backend); set_backend_function(lua, "setShieldActive", lua_player_set_shield_active, backend); set_backend_function(lua, "setShieldActiveResult", lua_player_set_shield_active_result, backend); set_backend_function(lua, "heal", lua_player_heal, backend); set_backend_function(lua, "healResult", lua_player_heal_result, backend); set_backend_function(lua, "setInvulnerable", lua_player_set_invulnerable, backend); set_backend_function(lua, "setInvulnerableResult", lua_player_set_invulnerable_result, backend); set_backend_function(lua, "setPosition", lua_player_set_position, backend); set_backend_function(lua, "setPositionResult", lua_player_set_position_result, backend); set_backend_function(lua, "setVelocity", lua_player_set_velocity, backend); set_backend_function(lua, "setVelocityResult", lua_player_set_velocity_result, backend); set_backend_function(lua, "setForm", lua_player_set_form, backend); lua_setfield(lua, -2, "player");
-	lua_createtable(lua, 0, 4); lua_pushstring(lua, gameInfo->gameId); lua_setfield(lua, -2, "id"); lua_pushstring(lua, gameInfo->gameName); lua_setfield(lua, -2, "name"); push_supported_hooks(lua, gameInfo->gameId); lua_setfield(lua, -2, "supportedHooks"); lua_createtable(lua, 0, 0); lua_setfield(lua, -2, "tags"); lua_setfield(lua, -2, "game");
+	lua_createtable(lua, 0, 4); lua_pushstring(lua, gameInfo->gameId); lua_setfield(lua, -2, "id"); lua_pushstring(lua, gameInfo->gameName); lua_setfield(lua, -2, "name"); push_game_hooks(lua, gameInfo); lua_setfield(lua, -2, "supportedHooks"); lua_createtable(lua, 0, 0); lua_setfield(lua, -2, "tags"); lua_setfield(lua, -2, "game");
 	lua_getfield(lua,-1,"object"); set_function(lua,"scriptControlled",lua_object_script_controlled); set_function(lua,"setScriptControlled",lua_object_set_script_controlled); set_function(lua,"setScriptControlledResult",lua_object_set_script_controlled_result); set_function(lua,"setHealth",lua_object_set_health); set_function(lua,"setHealthResult",lua_object_set_health_result); set_function(lua,"setDamage",lua_object_set_damage); set_function(lua,"setDamageResult",lua_object_set_damage_result); lua_setfield(lua,-2,"object");
 	lua_getfield(lua,-1,"object"); set_function(lua,"jointPosition",lua_object_joint_position); set_function(lua,"attach",lua_object_attach); set_function(lua,"detach",lua_object_detach); lua_setfield(lua,-2,"object");
 	lua_getfield(lua,-1,"object"); set_function(lua,"bounds",lua_object_bounds); set_function(lua,"moveKinematic",lua_object_move_kinematic); lua_setfield(lua,-2,"object");
@@ -3879,7 +3916,14 @@ static int initialize_lua(lua_State* lua)
 	sandbox_lua(lua);
 	install_pangea(backend);
 	guard_native_mutations(lua);
+	if (backend->gameInfo.installModules) backend->gameInfo.installModules(lua);
 	return 0;
+}
+
+bool PangeaScriptBackend_CanMutate(lua_State* lua)
+{
+	PangeaScriptBackend* backend=*(PangeaScriptBackend**)lua_getextraspace(lua);
+	return backend && !backend->stagingNativeGuard;
 }
 
 static void close_lua(PangeaScriptBackend* backend)
@@ -3887,7 +3931,7 @@ static void close_lua(PangeaScriptBackend* backend)
 	if (!backend->lua) return;
 	PangeaScriptBackend_ClearResourceGroups(backend, (PangeaScriptObjectHandle){0}, "runtime-unload");
 	backend->stagingNativeGuard = true;
-	backend->remainingInstructions = PANGEA_LUA_EVENT_BUDGET;
+	backend->remainingInstructions = backend->limits.eventInstructions;
 	backend->callbackDepth = 1;
 	lua_sethook(backend->lua, instruction_budget_hook, LUA_MASKCOUNT, 100);
 	lua_close(backend->lua);
@@ -3900,7 +3944,8 @@ static bool reset_lua(PangeaScriptBackend* backend)
 	close_lua(backend);
 
 	backend->allocatedBytes = 0;
-	backend->memoryLimitBytes = PANGEA_LUA_MEMORY_LIMIT;
+	backend->limits=runtime_limits(&backend->gameInfo);
+	backend->memoryLimitBytes = backend->limits.memoryBytes;
 	backend->randomState = 0x6d2b79f5u;
 	backend->currentLevelNum = 0;
 	backend->currentFrameNum = 0;

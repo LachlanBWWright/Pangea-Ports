@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "id": "pangea.foundation",
+  "name": "Pangea Engine",
+  "entry": "main.lua",
+  "tickRate": 60,
+  "initialScene": "scene",
+  "scenes": [
+    { "id": "scene", "name": "Foundation scene", "file": "scenes/scene.json", "controller": "scenes.scene" }
+  ]
+}

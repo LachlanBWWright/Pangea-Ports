@@ -102,9 +102,19 @@ static PangeaScriptStatus query_objects(const PangeaScriptBounds* broadphase, co
 	if (count>PANGEA_SCRIPT_OBJECT_CAPACITY) return PANGEA_SCRIPT_BUDGET_EXCEEDED;
 	*output = (PangeaScriptCollisionHit){0};
 	float nearest = FLT_MAX;
+	const PangeaScriptGameplayOps* gameplay = PangeaScript_GetGameplayOps();
 	for (int i = 0; i < count; i++)
 	{
 		if (matching_handle(objects[i], ignore)) continue;
+		if (gameplay && gameplay->usesObjectGeometry && gameplay->usesObjectGeometry(objects[i]))
+		{
+			if (!gameplay->queryObjectGeometry) return PANGEA_SCRIPT_INCOMPATIBLE_ITEM;
+			PangeaScriptCollisionHit hit={0};
+			status=gameplay->queryObjectGeometry(objects[i],broadphase,origin,delta,halfSize,&hit);
+			if (status!=PANGEA_SCRIPT_OK) return status;
+			if (hit.surface && hit.fraction<nearest) { nearest=hit.fraction; *output=hit; }
+			continue;
+		}
 		PangeaScriptBounds bounds;
 		if (!PangeaScript_GetObjectBounds(objects[i], &bounds) || !valid_bounds(&bounds)) return PANGEA_SCRIPT_RUNTIME_ERROR;
 		if (halfSize)

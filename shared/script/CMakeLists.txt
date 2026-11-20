@@ -24,6 +24,7 @@ FetchContent_Declare(
 	pangea_lua
 	URL https://www.lua.org/ftp/lua-5.4.6.tar.gz
 	URL_HASH SHA256=7d5ea1b9cb6aa0b59ca3dde1c6adcb57ef83a1ba8e5432c0ecd06bf439b3ad88
+	TIMEOUT 60
 	DOWNLOAD_EXTRACT_TIMESTAMP TRUE
 )
 FetchContent_MakeAvailable(pangea_lua)

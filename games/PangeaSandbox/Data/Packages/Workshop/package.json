@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "id": "pangea.workshop",
+  "name": "Pangea Workshop",
+  "entry": "main.lua",
+  "tickRate": 60,
+  "initialScene": "menu",
+  "scenes": [
+    { "id": "menu", "name": "Workshop", "file": "scenes/menu.json", "controller": "scenes.menu" },
+    { "id": "arena", "name": "Collision garden", "file": "scenes/arena.json", "controller": "scenes.arena" },
+    { "id": "results", "name": "Run complete", "file": "scenes/results.json", "controller": "scenes.results" }
+  ]
+}

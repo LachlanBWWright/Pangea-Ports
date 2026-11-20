@@ -12,10 +12,10 @@ static void write_diagnostic_location(PangeaInspectorJSON* json, const ScriptDia
 	else InspectorJSON_Append(json, "null");
 }
 
-static void write_diagnostic_frame(PangeaInspectorJSON* json, const ScriptFrameDiagnostics* frame)
+static void write_diagnostic_frame(PangeaInspectorJSON* json, const ScriptFrameDiagnostics* frame,int limit)
 {
 	InspectorJSON_Append(json, "{\"level\":%d,\"frame\":%u,\"instructions\":%u,\"limit\":%d,\"unattributedInstructions\":%u,\"truncated\":%s,\"entries\":[",
-		frame->level, frame->frame, frame->instructions, PANGEA_LUA_AGGREGATE_FRAME_BUDGET, frame->unattributedInstructions, frame->truncated ? "true" : "false");
+		frame->level, frame->frame, frame->instructions, limit, frame->unattributedInstructions, frame->truncated ? "true" : "false");
 	for (int i = 0; i < frame->count; i++)
 	{
 		InspectorJSON_Append(json, "%s{", i ? "," : "");
@@ -35,8 +35,8 @@ void PangeaScriptBackend_WriteInspector(PangeaScriptBackend* backend, PangeaInsp
 		subscriptions = PangeaScriptEvents_Count(&backend->events);
 	}
 	InspectorJSON_Append(json, "{\"memoryUsedBytes\":%zu,\"memoryLimitBytes\":%d,\"timers\":%d,\"timerLimit\":128,\"tasks\":%d,\"taskLimit\":64,\"subscriptions\":%d,\"subscriptionLimit\":128,\"frame\":%u,\"loadBudget\":%d,\"eventBudget\":%d,\"frameBudget\":%d",
-		backend ? backend->allocatedBytes : 0, PANGEA_LUA_MEMORY_LIMIT, timers, tasks, subscriptions,
-		backend ? backend->currentFrameNum : 0, PANGEA_LUA_LOAD_BUDGET, PANGEA_LUA_EVENT_BUDGET, PANGEA_LUA_FRAME_BUDGET);
+		backend ? backend->allocatedBytes : 0, backend ? (int)backend->limits.memoryBytes : PANGEA_LUA_MEMORY_LIMIT, timers, tasks, subscriptions,
+		backend ? backend->currentFrameNum : 0, instruction_limit(backend,PANGEA_LUA_LOAD_BUDGET), instruction_limit(backend,PANGEA_LUA_EVENT_BUDGET), instruction_limit(backend,PANGEA_LUA_FRAME_BUDGET));
 	if (backend)
 	{
 		InspectorJSON_Append(json, ",\"levelState\":");
@@ -54,9 +54,9 @@ void PangeaScriptBackend_WriteInspector(PangeaScriptBackend* backend, PangeaInsp
 		InspectorJSON_Append(json, ",\"message\":");
 		InspectorJSON_String(json,backend->rejectionMessage);
 		InspectorJSON_Append(json, "}},\"frame\":");
-		write_diagnostic_frame(json, &backend->frameDiagnostics);
+		write_diagnostic_frame(json, &backend->frameDiagnostics,backend->limits.aggregateFrameInstructions);
 		InspectorJSON_Append(json, ",\"previousFrame\":");
-		if (backend->hasPreviousFrameDiagnostics) write_diagnostic_frame(json, &backend->previousFrameDiagnostics);
+		if (backend->hasPreviousFrameDiagnostics) write_diagnostic_frame(json, &backend->previousFrameDiagnostics,backend->limits.aggregateFrameInstructions);
 		else InspectorJSON_Append(json, "null");
 		InspectorJSON_Append(json, "}");
 	}

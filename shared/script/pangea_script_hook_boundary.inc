@@ -47,7 +47,7 @@ static PangeaScriptStatus run_hook_boundary(HookBoundary* boundary, int budget)
 	int previousMask = lua_gethookmask(lua), previousCount = lua_gethookcount(lua);
 	bool previousHasObject = backend->hasCurrentObject;
 	PangeaScriptObjectHandle previousObject = backend->currentObject;
-	if (!backend->callbackDepth) backend->remainingInstructions = budget;
+	if (!backend->callbackDepth) backend->remainingInstructions = instruction_limit(backend,budget);
 	backend->callbackDepth++;
 	lua_sethook(lua, instruction_budget_hook, LUA_MASKCOUNT, 100);
 	/* Context allocation and result metamethods need the same protection as callbacks. */
@@ -120,7 +120,7 @@ PangeaScriptStatus PangeaScriptBackend_CallFrameHook(PangeaScriptBackend* backen
 		backend->frameDiagnostics.frame = context->frameNum;
 		backend->budgetLevelNum = context->levelNum;
 		backend->budgetFrameNum = context->frameNum;
-		backend->remainingFrameInstructions = PANGEA_LUA_AGGREGATE_FRAME_BUDGET;
+		backend->remainingFrameInstructions = backend->limits.aggregateFrameInstructions;
 	}
 	HookBoundary boundary = {backend, invoke_call_frame_impl, (void*) context, error, errorCapacity, PANGEA_SCRIPT_OK};
 	return run_hook_boundary(&boundary, PANGEA_LUA_FRAME_BUDGET);
@@ -165,7 +165,14 @@ PangeaScriptStatus PangeaScriptBackend_CallLevelHook(PangeaScriptBackend* backen
 	if (!context) return PANGEA_SCRIPT_BAD_ARGUMENT;
 	LevelHookArguments arguments = {hook, context};
 	HookBoundary boundary = {backend, invoke_level_boundary, &arguments, error, errorCapacity, PANGEA_SCRIPT_OK};
-	return run_hook_boundary(&boundary, PANGEA_LUA_EVENT_BUDGET);
+	bool loading=backend && backend->gameInfo.getRuntimeLimits && !backend->callbackDepth &&
+		(hook==PANGEA_SCRIPT_HOOK_GAME_START || hook==PANGEA_SCRIPT_HOOK_LEVEL_LOAD || hook==PANGEA_SCRIPT_HOOK_LEVEL_START);
+	bool hadFrameBudget=backend && backend->hasFrameBudget;
+	/* Asset-loading lifecycle work has its own bounded budget, even after a rendered frame. */
+	if (loading) backend->hasFrameBudget=false;
+	PangeaScriptStatus status=run_hook_boundary(&boundary,PANGEA_LUA_EVENT_BUDGET);
+	if (loading) backend->hasFrameBudget=hadFrameBudget;
+	return status;
 }
 
 typedef struct PlayerHookArguments

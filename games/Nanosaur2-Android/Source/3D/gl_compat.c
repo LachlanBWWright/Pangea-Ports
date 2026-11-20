@@ -255,6 +255,7 @@ typedef struct {
     GLuint      vao;         // VAO that records attribute layout + VBO/IBO binding
     GLuint      vbo;         // GPU vertex buffer (interleaved)
     GLuint      ibo;         // GPU index buffer
+    size_t      vbo_bytes,ibo_bytes;
     uint64_t    lru_tick;    // monotonically increasing tick for LRU eviction
 } DrawCacheEntry;
 
@@ -615,6 +616,28 @@ void COMPAT_GL_InvalidateCachePtr(const void *ptr)
             s_draw_cache[i].valid = 0;
         }
     }
+}
+
+void COMPAT_GL_ReleaseCachePtr(const void *ptr)
+{
+    if (!ptr) return;
+    for (int i = 0; i < DRAW_CACHE_SIZE; i++) {
+        DrawCacheEntry* e = &s_draw_cache[i];
+        if (e->v_ptr != ptr && e->n_ptr != ptr && e->c_ptr != ptr &&
+            e->t0_ptr != ptr && e->t1_ptr != ptr && e->idx_ptr != ptr) continue;
+        if (e->vao) glDeleteVertexArrays(1, &e->vao);
+        if (e->vbo) glDeleteBuffers(1, &e->vbo);
+        if (e->ibo) glDeleteBuffers(1, &e->ibo);
+        memset(e, 0, sizeof(*e));
+    }
+}
+
+size_t COMPAT_GL_CacheBytes(void)
+{
+    size_t bytes = 0;
+    for (int i = 0; i < DRAW_CACHE_SIZE; i++)
+        bytes += s_draw_cache[i].vbo_bytes + s_draw_cache[i].ibo_bytes;
+    return bytes;
 }
 
 // Bind a cached entry's VAO and draw. The VAO was set up at store time and
@@ -1316,6 +1339,8 @@ void glDrawElements_WithVertexCount(GLenum mode, GLsizei count, GLenum type, con
     gVerticesUploadedThisFrame += vertex_count;
     gBytesUploadedThisFrame    += vbo_bytes + ibo_bytes;
 
+    e->vbo_bytes = (size_t)vbo_bytes;
+    e->ibo_bytes = (size_t)ibo_bytes;
     e->v_ptr    = s_ca_vertex.ptr;
     e->n_ptr    = n_ptr;
     e->c_ptr    = c_ptr;

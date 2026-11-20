@@ -420,7 +420,7 @@ static const PangeaScriptObjectEventDescriptor gObjectEventDescriptors[] = {
 };
 #undef PANGEA_SCRIPT_OBJECT_EVENT_DESCRIPTOR_ENTRY
 
-#define PANGEA_SCRIPT_MAX_SCRIPTED_OBJECTS 256
+#define PANGEA_SCRIPT_MAX_SCRIPTED_OBJECTS PANGEA_SCRIPT_OBJECT_CAPACITY
 
 typedef struct ScriptedObjectState
 {
@@ -1237,6 +1237,8 @@ PangeaScriptStatus PangeaScript_SetConfigPath(const char* path)
 
 	return PANGEA_SCRIPT_OK;
 }
+
+#include "pangea_script_prepared.inc"
 
 PangeaScriptStatus PangeaScript_Reload(void)
 {
@@ -2849,6 +2851,13 @@ bool PangeaScript_UnregisterObject(PangeaScriptObjectHandle handle)
 bool PangeaScript_ObjectExists(PangeaScriptObjectHandle handle)
 {
 	return resolve_registered_object(handle) != NULL;
+}
+
+bool PangeaScript_GetObjectKinematicDelta(PangeaScriptObjectHandle handle,PangeaScriptVector3* delta)
+{
+	RegisteredObject* object=resolve_registered_object(handle);
+	if (!object || !delta || !object->kinematicVelocity) return false;
+	*delta=object->kinematicDelta; return true;
 }
 
 int PangeaScript_GetScriptedObjectCount(void)

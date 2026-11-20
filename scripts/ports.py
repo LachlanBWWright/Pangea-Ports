@@ -266,6 +266,26 @@ PORTS = [
     },
 ]
 
+PORTS.append({
+    'name': 'PangeaSandbox',
+    'display_name': 'Pangea Lua Engine',
+    'path': 'games/PangeaSandbox',
+    'native_smoke': False,
+    'native_build': ['python3', 'build.py', '--dependencies', '--configure', '--build', '--test'],
+    'wasm_build': ['python3', 'build.py', '--emscripten', '--dependencies', '--configure', '--build'],
+    'wasm_outputs': [f'build-wasm/PangeaSandbox.{extension}' for extension in ('html', 'js', 'wasm', 'data', 'host.js', 'ui.css')],
+    'wasm_entrypoint': 'PangeaSandbox.html',
+    'wasm_stage_subdir': 'sandbox',
+    'site_launch_path': 'sandbox/PangeaSandbox.html?package=workshop',
+    'site_level_example': 'sandbox/PangeaSandbox.html?package=workshop',
+    'site_override_example': 'Open a package folder or use the Lua Engine workspace.',
+    'has_docs_landing': False,
+    'android_apk': False,
+    'android_package': None,
+    'browser_test': None,
+    'skip_to_level': {'status': 'supported', 'web': '?package=workshop', 'native': '--package path/package.json', 'notes': 'Lua packages define their own scene catalog and scene transitions.'},
+})
+
 PORTS_BY_NAME = {port['name']: port for port in PORTS}
 
 

@@ -417,6 +417,10 @@ typedef struct PangeaScriptGameplayOps
 	bool (*sampleTile)(float x, float y, PangeaScriptTileSample* output);
 	bool (*overlapBox)(const PangeaScriptBounds* bounds, unsigned int mask, PangeaScriptObjectHandle* results, int capacity, int* count);
 	bool (*visitGeometry)(const PangeaScriptBounds* bounds, PangeaScriptSurface surface, PangeaScriptGeometryVisitor visitor, void* context);
+	bool (*usesObjectGeometry)(PangeaScriptObjectHandle object);
+	PangeaScriptStatus (*queryObjectGeometry)(PangeaScriptObjectHandle object, const PangeaScriptBounds* broadphase,
+		const PangeaScriptVector3* origin, const PangeaScriptVector3* delta, const PangeaScriptVector3* halfSize,
+		PangeaScriptCollisionHit* output);
 	unsigned geometrySurfaces;
 	const PangeaScriptCollisionCategory* collisionCategories;
 	int collisionCategoryCount;
@@ -429,6 +433,14 @@ typedef struct PangeaScriptGameplayOps
 	PangeaScriptStatus (*runOperation)(const PangeaScriptOperationRequest* request, PangeaScriptOperationResult* output);
 	bool (*getRelations)(int playerNum, PangeaScriptPlayerRelations* output);
 } PangeaScriptGameplayOps;
+
+struct lua_State;
+
+typedef struct PangeaScriptRuntimeLimits
+{
+	uint32_t memoryBytes;
+	int loadInstructions,eventInstructions,frameInstructions,aggregateFrameInstructions;
+} PangeaScriptRuntimeLimits;
 
 typedef struct PangeaScriptGameInfo
 {
@@ -456,6 +468,10 @@ typedef struct PangeaScriptGameInfo
 	PangeaScriptStatus (*savePersistent)(const char* key, const unsigned char* data, int size);
 	PangeaScriptGameCapabilities capabilities;
 	const PangeaScriptGameplayOps* gameplay;
+	void (*installModules)(struct lua_State* lua);
+	const char* const* supportedHooks;
+	int supportedHookCount;
+	PangeaScriptRuntimeLimits (*getRuntimeLimits)(void);
 } PangeaScriptGameInfo;
 
 typedef struct PangeaScriptLevelContext
@@ -974,6 +990,10 @@ bool PangeaScript_IsNetworkedMode(void);
 PangeaScriptStatus PangeaScript_SetStartupScript(const char* path);
 PangeaScriptStatus PangeaScript_SetConfigPath(const char* path);
 PangeaScriptStatus PangeaScript_Reload(void);
+typedef struct PangeaScriptPreparedModule PangeaScriptPreparedModule;
+PangeaScriptStatus PangeaScript_PrepareStartupScript(const char* path,PangeaScriptPreparedModule** prepared);
+PangeaScriptStatus PangeaScript_CommitStartupScript(PangeaScriptPreparedModule* prepared);
+void PangeaScript_DiscardStartupScript(PangeaScriptPreparedModule* prepared);
 
 const char* PangeaScript_GetLastError(void);
 void PangeaScript_ClearLastError(void);
@@ -1022,6 +1042,7 @@ PangeaScriptStatus PangeaScript_RegisterObject(const PangeaScriptObjectRegistrat
 PangeaScriptStatus PangeaScript_RegisterScriptedObject(const char* id, float x, float y, float z, PangeaScriptObjectHandle* outHandle);
 bool PangeaScript_UnregisterObject(PangeaScriptObjectHandle handle);
 bool PangeaScript_ObjectExists(PangeaScriptObjectHandle handle);
+bool PangeaScript_GetObjectKinematicDelta(PangeaScriptObjectHandle handle,PangeaScriptVector3* delta);
 int PangeaScript_GetScriptedObjectCount(void);
 bool PangeaScript_GetObjectNativeObject(PangeaScriptObjectHandle handle, void** outNativeObject);
 PangeaScriptStatus PangeaScript_AssociateObjectSource(PangeaScriptObjectHandle handle, const PangeaScriptObjectSource* source);
@@ -1063,6 +1084,7 @@ uint32_t PangeaScript_AcquireObjectControl(PangeaScriptObjectHandle handle);
 bool PangeaScript_ReleaseObjectControl(PangeaScriptObjectHandle handle, uint32_t token);
 bool PangeaScript_HasObjectControl(PangeaScriptObjectHandle handle, uint32_t token);
 bool PangeaScript_ReleaseObjectOwnership(PangeaScriptObjectHandle handle);
+void PangeaScript_ClearObjectOwnership(PangeaScriptObjectHandle handle);
 const PangeaScriptCustomObjectDefinition* PangeaScript_GetObjectDefinition(PangeaScriptObjectHandle handle);
 bool PangeaScript_GetObjectGeometry(PangeaScriptObjectHandle handle, PangeaScriptBounds* localBounds, PangeaScriptVector3* groundOffset);
 const char* PangeaScript_GetObjectLifeState(PangeaScriptObjectHandle handle);

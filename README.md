@@ -109,6 +109,25 @@ Profiling and cache-parity scenarios are documented in
 Set `PANGEA_FORCE_CACHE_MISS=1` in the game runtime environment to compare cached
 rendering against the streaming miss path.
 
+### Enemy population limits
+
+All eight ports share the CMake option `PANGEA_ENABLE_ENEMY_LIMITS`, which defaults
+to `OFF`. Legacy global and per-kind population budgets no longer block spawning
+by default. Enemy counts still track the population; fixed-size storage bounds,
+race participants, and encounter progression checks remain in effect.
+
+To restore the legacy performance budgets, reconfigure a port's build directory
+with the same option and rebuild. For example, from this repository:
+
+```bash
+cmake -S games/OttoMatic-Android -B games/OttoMatic-Android/build -DPANGEA_ENABLE_ENEMY_LIMITS=ON
+cmake --build games/OttoMatic-Android/build
+```
+
+Use `-DPANGEA_ENABLE_ENEMY_LIMITS=OFF` to disable them again. The option is shared
+by native, WebAssembly and Android builds, independently of Lua scripting.
+Existing CMake build directories retain their explicitly configured setting.
+
 Lua-authored game scripting is documented in
 [`docs/lua-scripting.md`](./docs/lua-scripting.md). All eight adapters expose
 the shared Lua runtime behind `PANGEA_ENABLE_SCRIPTING=ON`; the default build

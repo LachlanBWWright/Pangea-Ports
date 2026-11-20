@@ -1,0 +1,87 @@
+name: Lua Engine release validation
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - games/PangeaSandbox/**
+      - games/Nanosaur2-Android/Source/3D/**
+      - shared/engine/**
+      - shared/script/**
+      - .github/workflows/sandbox-release.yml
+  push:
+    branches: [main, dev]
+    paths:
+      - games/PangeaSandbox/**
+      - shared/engine/**
+      - shared/script/**
+      - .github/workflows/sandbox-release.yml
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-2022, macos-14]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Linux graphics and sound development libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgl1-mesa-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxkbcommon-dev libasound2-dev libpulse-dev libudev-dev
+      - name: Build, test and package native engine
+        run: python games/PangeaSandbox/build.py --dependencies --fresh-dependencies --configure --build --test --configuration Release --package --output-dir dist-sandbox
+      - name: Verify release layout and archive checksums
+        run: |
+          python -m unittest discover -s games/PangeaSandbox/Tests -p 'test_*.py' -v
+          python games/PangeaSandbox/release.py --verify dist-sandbox
+      - name: Verify browser package import lifecycle
+        run: node --test games/PangeaSandbox/Tests/test_host_import.cjs
+      - name: Run relocated release from unrelated directory
+        shell: bash
+        run: |
+          release=$(find "$PWD/dist-sandbox" -maxdepth 1 -type d -name 'PangeaSandbox-*' | head -n 1)
+          executable="$release/PangeaSandbox"
+          if [ "$RUNNER_OS" = Windows ]; then executable="$executable.exe"; fi
+          cd "$RUNNER_TEMP"
+          "$executable" --headless --frames 120 --user-data "$RUNNER_TEMP/sandbox-save"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PangeaSandbox-${{ runner.os }}-${{ runner.arch }}
+          path: dist-sandbox/*.zip
+          if-no-files-found: error
+  web:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: '3.1.74'
+          actions-cache-folder: emsdk-cache
+      - name: Build and package WebAssembly engine
+        run: python3 games/PangeaSandbox/build.py --dependencies --fresh-dependencies --emscripten --configure --build --configuration Release --package --output-dir dist-sandbox
+      - name: Validate web distribution
+        run: |
+          python3 -m unittest discover -s games/PangeaSandbox/Tests -p 'test_*.py' -v
+          python3 games/PangeaSandbox/release.py --verify dist-sandbox
+      - name: Verify browser package import lifecycle
+        run: node --test games/PangeaSandbox/Tests/test_host_import.cjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PangeaSandbox-web
+          path: dist-sandbox/*.zip
+          if-no-files-found: error

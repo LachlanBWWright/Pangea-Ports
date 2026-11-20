@@ -1,0 +1,5 @@
+local engine=require('engine')
+local profiles=require('profiles')
+local controller=require('controller')
+local id=engine.packageInfo().id:match('%.([^.]+)$')
+return controller.create(assert(profiles[id], 'Unknown reconstruction profile'))

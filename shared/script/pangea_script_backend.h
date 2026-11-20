@@ -4,6 +4,7 @@
 #include "pangea_inspector_json.h"
 
 typedef struct PangeaScriptBackend PangeaScriptBackend;
+bool PangeaScriptBackend_CanMutate(struct lua_State* lua);
 
 void PangeaScriptBackend_WriteInspector(PangeaScriptBackend* backend, PangeaInspectorJSON* json);
 void PangeaScriptBackend_WriteInspectorState(PangeaScriptBackend* backend, PangeaScriptObjectHandle handle, PangeaInspectorJSON* json);
