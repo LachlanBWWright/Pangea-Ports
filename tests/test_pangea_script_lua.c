@@ -2136,6 +2136,7 @@ int main(void)
 		"assert(commandDiagnostics.commandTrace[1].id == 'pangea.player.setHealth' and commandDiagnostics.commandTrace[13].id == 'pangea.player.setVelocity')\n"
 		"assert(pangea.player.setLives(0, 5) == true and pangea.player.get(0).lives == 5)\n"
 		"assert(pangea.player.setLives(0, -1) == false and pangea.player.get(0).lives == 5)\n"
+		"assert(pangea.player.setLives(0, 4294967296) == false and pangea.player.get(0).lives == 5)\n"
 		"local livesResult = pangea.player.setLivesResult(0, 7)\n"
 		"assert(livesResult.ok and pangea.player.get(0).lives == 7)\n"
 		"assert(pangea.player.setScore(0, 100000) == true and pangea.player.get(0).score == 100000)\n"
