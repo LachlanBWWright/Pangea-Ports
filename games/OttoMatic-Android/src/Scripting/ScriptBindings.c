@@ -1391,7 +1391,7 @@ static int GetScriptSkeletonFrame(const SkeletonObjDataType* skeleton)
 static bool GetScriptPlayer(int playerNum, PangeaScriptPlayerSnapshot* outPlayer)
 {
 	if (playerNum != 0 || !outPlayer || !gPlayerInfo.objNode) return false;
-	*outPlayer = (PangeaScriptPlayerSnapshot){.position = {gPlayerInfo.coord.x, gPlayerInfo.coord.y, gPlayerInfo.coord.z}, .velocity = {gPlayerInfo.objNode->Delta.x, gPlayerInfo.objNode->Delta.y, gPlayerInfo.objNode->Delta.z}, .hasVelocity = true, .grounded = (gPlayerInfo.objNode->StatusBits & STATUS_BIT_ONGROUND) != 0, .hasGroundedState = true, .collisionEnabled = gPlayerInfo.objNode->CType != 0 && (gPlayerInfo.objNode->StatusBits & STATUS_BIT_NOCOLLISION) == 0, .hasCollisionEnabled = true, .health = gPlayerInfo.health, .hasHealth = true, .fuel = gPlayerInfo.fuel, .hasFuelState = true, .score = (int64_t) gScore, .hasScore = true, .lives = gPlayerInfo.lives, .hasLives = true, .activeWeapon = gPlayerInfo.currentWeaponType, .hasWeaponState = true, .invulnerable = gPlayerInfo.objNode->InvincibleTimer > 0.0f, .hasInvulnerabilityState = true, .dead = gPlayerIsDead, .hasDeathState = true, .active = true};
+	*outPlayer = (PangeaScriptPlayerSnapshot){.position = {gPlayerInfo.coord.x, gPlayerInfo.coord.y, gPlayerInfo.coord.z}, .velocity = {gPlayerInfo.objNode->Delta.x, gPlayerInfo.objNode->Delta.y, gPlayerInfo.objNode->Delta.z}, .hasVelocity = true, .grounded = (gPlayerInfo.objNode->StatusBits & STATUS_BIT_ONGROUND) != 0, .hasGroundedState = true, .collisionEnabled = gPlayerInfo.objNode->CType != 0 && (gPlayerInfo.objNode->StatusBits & STATUS_BIT_NOCOLLISION) == 0, .hasCollisionEnabled = true, .health = gPlayerInfo.health, .hasHealth = true, .fuel = gPlayerInfo.fuel, .hasFuelState = true, .score = (int64_t) gScore, .hasScore = true, .lives = gPlayerInfo.lives, .hasLives = true, .activeWeapon = gPlayerInfo.currentWeaponType, .hasWeaponState = true, .invulnerable = gPlayerInfo.invincibilityTimer > 0.0f, .hasInvulnerabilityState = true, .dead = gPlayerIsDead, .hasDeathState = true, .active = true};
 	outPlayer->weaponCharge = gPlayerInfo.superNovaCharge;
 	outPlayer->object = (PangeaScriptObjectHandle){gPlayerInfo.objNode->ScriptObjectID, gPlayerInfo.objNode->ScriptObjectGeneration};
 	outPlayer->hasWeaponChargeState = true;
@@ -1456,7 +1456,7 @@ static PangeaScriptStatus SetScriptPlayerHealth(int playerNum, float health)
 
 static PangeaScriptStatus SetScriptPlayerLives(int playerNum, int lives)
 {
-	if (playerNum != 0 || lives < 0 || !gPlayerInfo.objNode)
+	if (playerNum != 0 || lives < 0 || lives > UCHAR_MAX || (Byte) lives != lives || !gPlayerInfo.objNode)
 		return PANGEA_SCRIPT_BAD_ARGUMENT;
 	gPlayerInfo.lives = lives;
 	return PANGEA_SCRIPT_OK;
@@ -1475,6 +1475,7 @@ static PangeaScriptStatus SetScriptPlayerWeaponQuantity(int playerNum, int weapo
 	int emptySlot = -1;
 	if (playerNum != 0 || weaponType < 0 || weaponType >= NUM_WEAPON_TYPES || quantity < 0 || quantity > 99 || !gPlayerInfo.objNode)
 		return PANGEA_SCRIPT_BAD_ARGUMENT;
+	// Weapon cycling expects the equipped weapon to have an inventory slot.
 	if (quantity == 0 && weaponType == WEAPON_TYPE_FIST)
 		return PANGEA_SCRIPT_BAD_ARGUMENT;
 	if (quantity == 0 && gPlayerInfo.currentWeaponType == weaponType)
@@ -1492,7 +1493,15 @@ static PangeaScriptStatus SetScriptPlayerWeaponQuantity(int playerNum, int weapo
 	{
 		if (gPlayerInfo.weaponInventory[slot].type == weaponType)
 		{
-			if (quantity == 0) gPlayerInfo.weaponInventory[slot].type = NO_INVENTORY_HERE;
+			if (quantity == 0)
+			{
+				gPlayerInfo.weaponInventory[slot].type = NO_INVENTORY_HERE;
+				if (gPlayerInfo.currentWeaponType == weaponType)
+				{
+					gPlayerInfo.currentWeaponType = WEAPON_TYPE_FIST;
+					gPlayerInfo.holdingGun = false;
+				}
+			}
 			gPlayerInfo.weaponInventory[slot].quantity = (short) quantity;
 			return PANGEA_SCRIPT_OK;
 		}
