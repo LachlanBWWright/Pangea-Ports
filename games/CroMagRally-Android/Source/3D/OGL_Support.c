@@ -395,7 +395,7 @@ static void OGL_CreateDrawContext(void)
 			sdlError && sdlError[0] ? sdlError : "(no SDL error)");
 	}
 
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
 	// Initialize the custom GLES2 fixed-function compatibility layer.
 	// ModernGL_Init() compiles the shader program and enables required
 	// WebGL extensions (OES_element_index_uint for 32-bit index buffers).
@@ -420,6 +420,9 @@ static void OGL_DisposeDrawContext(void)
 	if (!gAGLContext)
 		return;
 
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+	ModernGL_Shutdown();
+#endif
 	SDL_GL_MakeCurrent(gSDLWindow, NULL);		// make context not current
 	SDL_GL_DestroyContext(gAGLContext);			// nuke context
 
@@ -473,7 +476,7 @@ OGLStyleDefType *styleDefPtr = &setupDefPtr->styles; // Declare unconditionally
 
 	// GL_RESCALE_NORMAL, GL_FOG_HINT, GL_ALPHA_TEST, glAlphaFunc, glFog*
 	// are not available in WebGL/GLES2 — skip on Emscripten.
-#ifndef __EMSCRIPTEN__
+#if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
 	glDisable(GL_RESCALE_NORMAL);
 
     glHint(GL_FOG_HINT, GL_NICEST);		// pixel accurate fog?
@@ -489,7 +492,9 @@ OGLStyleDefType *styleDefPtr = &setupDefPtr->styles; // Declare unconditionally
 #ifndef __EMSCRIPTEN__ // Keep fog calls conditional for Emscripten
 		/* SET FOG */
 
+#ifndef __ANDROID__
 	glHint(GL_FOG_HINT, GL_FASTEST);
+#endif
 
 	if (styleDefPtr->useFog)
 	{
@@ -693,15 +698,11 @@ void OGL_DrawScene(void (*drawRoutine)(void))
 		if (++gDebugMode > 3)
 			gDebugMode = 0;
 
-#ifndef __EMSCRIPTEN__
-		// glPolygonMode is not available in WebGL; skip wireframe mode
+#if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
 		if (gDebugMode == 3)								// see if show wireframe
 			glPolygonMode(GL_FRONT_AND_BACK ,GL_LINE);
 		else
 			glPolygonMode(GL_FRONT_AND_BACK ,GL_FILL);
-#else
-		if (gDebugMode == 3)
-			gDebugMode = 0;		// skip wireframe mode on Emscripten (not supported in WebGL)
 #endif
 	}
 
@@ -984,14 +985,14 @@ static void OGL_FixTextureGamma(uint8_t* imageMemory, int width, int height, GLi
 
 /***************** OGL TEXTUREMAP LOAD **************************/
 
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
 /**
  * Convert texture data to a WebGL-compatible format/type combo.
  * WebGL only supports a small set of format+type combinations.
  * Returns a malloc'd buffer if conversion was needed (caller must free),
  * or NULL if no conversion was needed.
  */
-static void* ConvertTextureForWebGL(const void* src, int w, int h,
+static void* ConvertTextureForEmbeddedGL(const void* src, int w, int h,
 									GLint* ioSrc, GLint* ioDest, GLint* ioType)
 {
 	/* Convert 16-bit BGRA-1555-REV -> 32-bit RGBA-8888 */
@@ -1095,9 +1096,8 @@ GLuint	textureName;
 		OGL_FixTextureGamma(imageMemory, width, height, srcFormat, dataType);
 	}
 
-#ifdef __EMSCRIPTEN__
-	/* Convert texture to WebGL-compatible format if needed */
-	void* convertedData = ConvertTextureForWebGL(imageMemory, width, height,
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+	void* convertedData = ConvertTextureForEmbeddedGL(imageMemory, width, height,
 												&srcFormat, &destFormat, &dataType);
 	if (convertedData)
 		imageMemory = convertedData;
@@ -1113,7 +1113,7 @@ GLuint	textureName;
 				dataType,								// size of each r,g,b
 				imageMemory);							// pointer to the actual texture pixels
 
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
 	if (convertedData)
 		free(convertedData);
 #endif

@@ -72,12 +72,13 @@ int32_t		offset;
 	{
 		doMore = false;
 
-		offset = *(int32_t*) (theNodePtr->AnimsList + (theNodePtr->SubType<<2));	// get offset to ANIM_DATA
+		SDL_memcpy(&offset, theNodePtr->AnimsList + theNodePtr->SubType * sizeof(offset), sizeof(offset));
 		animDataPtr	=	(theNodePtr->SHAPE_HEADER_Ptr+offset+1);		// get ptr to ANIM_DATA
 		animDataPtr +=  (theNodePtr->AnimLine++) << 2;
 
-		int16_t opcode	= *(int16_t*) (animDataPtr+0);
-		int16_t operand	= *(int16_t*) (animDataPtr+2);
+		int16_t opcode, operand;
+		SDL_memcpy(&opcode, animDataPtr, sizeof(opcode));
+		SDL_memcpy(&operand, animDataPtr + sizeof(opcode), sizeof(operand));
 
 		switch (opcode)
 		{
@@ -109,7 +110,7 @@ int32_t		offset;
 					break;
 
 			case	ANIMOP_PAUSE:
-					theNodePtr->AnimCount = operand<<8;
+					theNodePtr->AnimCount = operand * 256;
 					theNodePtr->AnimSpeed = 0x100;			// count 1 tick
 					break;
 

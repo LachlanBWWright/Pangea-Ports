@@ -33,7 +33,9 @@ EMSCRIPTEN_KEEPALIVE int CroMagScript_ProbeRaceCompletionJS(void)
 EMSCRIPTEN_KEEPALIVE int CroMagScript_ProbeRaceProgressJS(void)
 {
 	CroMagScript_OnCheckpointReached(0, 1);
-	CroMagScript_OnLapComplete(0, 1);
+	gPlayerInfo[0].lapNum = -1;
+	NextLap(0);
+	NextLap(0);
 	PlayerCompletedRace(0);
 	return 0;
 }
@@ -104,11 +106,15 @@ static TerrainItemEntryType* AcquireScriptTerrainItem(void)
 static PangeaScriptStatus SpawnNativeItem(const char* id, float x, float y, float z, const int params[4], PangeaScriptObjectHandle* outHandle)
 {
 	(void) y;
+	const int nativeType = PangeaScript_ResolveNativeItemType(id);
+	if (nativeType == 11 && gGameMode != GAME_MODE_TOURNAMENT)
+		return PANGEA_SCRIPT_INCOMPATIBLE_ITEM;
+
 	TerrainItemEntryType* item = AcquireScriptTerrainItem();
 	if (!item) return PANGEA_SCRIPT_RUNTIME_ERROR;
 	item->x = (uint32_t) x; item->y = (uint32_t) z;
 	for (int i = 0; i < 4; i++) item->parm[i] = (Byte) params[i];
-	if (!CroMagSpawnTerrainItem(PangeaScript_ResolveNativeItemType(id), item, (long) x, (long) z)) { gScriptTerrainItemOccupied[item - gScriptTerrainItems] = false; return PANGEA_SCRIPT_INCOMPATIBLE_ITEM; }
+	if (!CroMagSpawnTerrainItem(nativeType, item, (long) x, (long) z)) { gScriptTerrainItemOccupied[item - gScriptTerrainItems] = false; return PANGEA_SCRIPT_INCOMPATIBLE_ITEM; }
 	for (ObjNode* node = gFirstNodePtr; node; node = node->NextNode) if (node->TerrainItemPtr == item)
 	{
 		CroMagScript_RegisterObject(node, "cromag.terrain-item", "terrain-item");
@@ -762,7 +768,8 @@ void CroMagScript_ApplyObjectScripting(ObjNode* obj)
 	}
 
 	UpdateObjectTransforms(obj);
-	CalcObjectBoxFromNode(obj);
+	if (obj->CollisionBoxes)
+		CalcObjectBoxFromNode(obj);
 	obj->ScriptVisualOffset = (OGLVector3D){0};
 	if (!result.hasPositionOffset)
 		return;

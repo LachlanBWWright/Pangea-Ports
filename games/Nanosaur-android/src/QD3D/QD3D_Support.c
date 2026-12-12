@@ -15,6 +15,10 @@
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
+
+EM_ASYNC_JS(void, WaitForBrowserFrame, (void), {
+	await new Promise(resolve => requestAnimationFrame(resolve));
+});
 #endif
 
 
@@ -69,7 +73,7 @@ void QD3D_Boot(void)
 	gGLContext = SDL_GL_CreateContext(gSDLWindow);									// also makes it current
 	GAME_ASSERT_MESSAGE(gGLContext, SDL_GetError());
 
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
 	// Initialize the GLES2 fixed-function compatibility layer (shaders, VBOs, etc.)
 	COMPAT_GL_Init();
 #endif
@@ -499,6 +503,10 @@ void QD3D_OnWindowResized(void)
 
 void QD3D_CalcFramesPerSecond(void)
 {
+#ifdef __EMSCRIPTEN__
+	if (!gSkipToLevel)
+		WaitForBrowserFrame();
+#endif
 	static uint64_t performanceFrequency = 0;
 	static uint64_t prevTime = 0;
 	uint64_t currTime;

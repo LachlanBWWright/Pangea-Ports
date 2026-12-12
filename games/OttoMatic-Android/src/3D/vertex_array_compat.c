@@ -22,6 +22,9 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <GLES2/gl2.h>
+#include "GLPackedBuffers.h"
+#include "RenderCacheLookup.h"
+#include "GLWireframe.h"
 
 // #undef the macros so we can call the real GL functions for drawing.
 // Our CompatGL_* implementations set up VBOs and call the real functions
@@ -35,7 +38,6 @@ static int gCurrentClientTexture = 0; // 0 or 1 for GL_TEXTURE0 or GL_TEXTURE1
 // ── Persistent GPU buffers for DrawArrays (not cached) ──────────────────
 // Used by CompatGL_DrawArrays for immediate-mode-style dynamic geometry.
 static GLuint sAttrVBO[5] = {0};  // pos, norm, color, tc0, tc1
-static GLuint sIndexIBO = 0;
 
 // ── Draw cache for CompatGL_DrawElements ────────────────────────────────
 #define DRAW_CACHE_SIZE 128
@@ -51,10 +53,12 @@ typedef struct {
     GLint       first;
     int         vtx_count;
     int         idx_count;
+    int         uploaded_index_count;
     int         idx_type;
     uint8_t     attrib_mask;
     GLenum      color_type;
     uint64_t    signature;
+    GLPackedBufferState packed;
     Boolean     dynamic;
     uint8_t     valid;
     GLuint      vbo[5];
@@ -63,16 +67,13 @@ typedef struct {
 } DrawCacheEntry;
 
 static DrawCacheEntry sDC[DRAW_CACHE_SIZE];
+static uint16_t sIndexedDrawHints[2 * DRAW_CACHE_SIZE];
 static uint64_t sDCTick = 0;
 static int sForceCacheMiss = -1;
 
 // Bitmask tracking which vertex attribute arrays are currently enabled
 // on the GL side.  We only toggle when the set changes between draws.
 static uint8_t sEnabledAttribMask = 0x1F;  // all 5 enabled by ModernGL_Init
-
-// Persistent scratch buffer for ushort→uint index conversion
-static GLuint* sIdxConvertBuf = NULL;
-static int sIdxConvertBufCap = 0;
 
 static GLsizei sVertexCountHint = 0;
 static Boolean sDynamicCacheHint = false;
@@ -284,8 +285,14 @@ void CompatGL_ClientActiveTexture(GLenum texture)
 
 void CompatGL_InvalidateCachePtr(const void *ptr)
 {
+    if (!ptr) return;
     for (int i = 0; i < DRAW_CACHE_SIZE; i++)
     {
+        GLPackedBuffers_Invalidate(&sDC[i].packed, ptr);
+        if (sDC[i].idx_ptr == ptr)
+        {
+            sDC[i].idx_count = 0;
+        }
         if (sDC[i].valid && (
                 sDC[i].pos_ptr   == ptr ||
                 sDC[i].norm_ptr  == ptr ||
@@ -371,10 +378,13 @@ void CompatGL_DrawElements(GLenum mode, GLsizei count, GLenum type, const void* 
     Boolean forceCacheMiss = ForceCacheMisses();
     int cacheIdx = -1;
     gCacheLookupsThisFrame++;
+    unsigned bucket = RenderCacheLookupBucket(posPtr, indices, 2 * DRAW_CACHE_SIZE);
     if (!forceCacheMiss)
     {
-        for (int ci = 0; ci < DRAW_CACHE_SIZE; ci++)
+        int hint = sIndexedDrawHints[bucket];
+        for (int offset = 0; offset < DRAW_CACHE_SIZE; offset++)
         {
+            int ci = (hint + offset) % DRAW_CACHE_SIZE;
             DrawCacheEntry *e = &sDC[ci];
             if (e->valid &&
                 e->pos_ptr == posPtr && e->norm_ptr == normPtr &&
@@ -387,6 +397,7 @@ void CompatGL_DrawElements(GLenum mode, GLsizei count, GLenum type, const void* 
                 e->dynamic == sDynamicCacheHint)
             {
                 cacheIdx = ci;
+                sIndexedDrawHints[bucket] = ci;
                 break;
             }
         }
@@ -436,8 +447,24 @@ void CompatGL_DrawElements(GLenum mode, GLsizei count, GLenum type, const void* 
         uint64_t oldest = UINT64_MAX;
         for (int ci = 0; ci < DRAW_CACHE_SIZE; ci++)
         {
-            if (!sDC[ci].valid) { evict = ci; break; }
+            if (!sDC[ci].valid && !sDC[ci].idx_count) { evict = ci; break; }
             if (sDC[ci].lru_tick < oldest) { oldest = sDC[ci].lru_tick; evict = ci; }
+        }
+        bool reuseIndices = false;
+        if (!forceCacheMiss)
+        {
+            for (int ci = 0; ci < DRAW_CACHE_SIZE; ci++)
+            {
+                DrawCacheEntry *entry = &sDC[ci];
+                if (!entry->valid && entry->ibo && entry->pos_ptr == posPtr &&
+                    entry->idx_ptr == indices && entry->idx_count > 0 &&
+                    entry->uploaded_index_count >= count && entry->idx_type == (int)type)
+                {
+                    evict = ci;
+                    reuseIndices = true;
+                    break;
+                }
+            }
         }
         DrawCacheEntry *e = &sDC[evict];
         if (e->valid)
@@ -446,92 +473,15 @@ void CompatGL_DrawElements(GLenum mode, GLsizei count, GLenum type, const void* 
         if (!e->vbo[0]) glGenBuffers(5, e->vbo);
         if (!e->ibo) glGenBuffers(1, &e->ibo);
 
-        if (hasPos)
-        {
-            glBindBuffer(GL_ARRAY_BUFFER, e->vbo[0]);
-            glBufferData(GL_ARRAY_BUFFER, vertexCount * 3 * (GLsizeiptr)sizeof(GLfloat),
-                         posPtr, sDynamicCacheHint ? GL_DYNAMIC_DRAW : GL_STATIC_DRAW);
-            glVertexAttribPointer(ATTRIB_LOCATION_POSITION, 3, GL_FLOAT, GL_FALSE, 0, 0);
-            uploads++;
-            uploadBytes += vertexCount * 3 * (int)sizeof(GLfloat);
-        }
+        const void* sources[] = {hasPos ? posPtr : NULL, normPtr, colorPtr, tc0Ptr, tc1Ptr};
+        bool refresh = !reuseIndices || e->vtx_count != vertexCount || e->color_type != colorTypeKey;
+        GLPackedBuffers_Bind(&e->packed, e->vbo, sources, vertexCount, colorTypeKey,
+            sDynamicCacheHint ? GL_DYNAMIC_DRAW : GL_STATIC_DRAW, refresh, &uploads, &uploadBytes);
 
-        if (hasNorm)
-        {
-            glBindBuffer(GL_ARRAY_BUFFER, e->vbo[1]);
-            glBufferData(GL_ARRAY_BUFFER, vertexCount * 3 * (GLsizeiptr)sizeof(GLfloat),
-                         normPtr, sDynamicCacheHint ? GL_DYNAMIC_DRAW : GL_STATIC_DRAW);
-            glVertexAttribPointer(ATTRIB_LOCATION_NORMAL, 3, GL_FLOAT, GL_FALSE, 0, 0);
-            uploads++;
-            uploadBytes += vertexCount * 3 * (int)sizeof(GLfloat);
-        }
-
-        if (hasColor)
-        {
-            glBindBuffer(GL_ARRAY_BUFFER, e->vbo[2]);
-            if (colorTypeKey == GL_FLOAT)
-            {
-                glBufferData(GL_ARRAY_BUFFER, vertexCount * 4 * (GLsizeiptr)sizeof(GLfloat),
-                             colorPtr, sDynamicCacheHint ? GL_DYNAMIC_DRAW : GL_STATIC_DRAW);
-                glVertexAttribPointer(ATTRIB_LOCATION_COLOR, 4, GL_FLOAT, GL_FALSE, 0, 0);
-                uploadBytes += vertexCount * 4 * (int)sizeof(GLfloat);
-            }
-            else
-            {
-                glBufferData(GL_ARRAY_BUFFER, vertexCount * 4 * (GLsizeiptr)sizeof(GLubyte),
-                             colorPtr, sDynamicCacheHint ? GL_DYNAMIC_DRAW : GL_STATIC_DRAW);
-                glVertexAttribPointer(ATTRIB_LOCATION_COLOR, 4, GL_UNSIGNED_BYTE, GL_TRUE, 0, 0);
-                uploadBytes += vertexCount * 4 * (int)sizeof(GLubyte);
-            }
-            uploads++;
-        }
-
-        if (hasTC0)
-        {
-            glBindBuffer(GL_ARRAY_BUFFER, e->vbo[3]);
-            glBufferData(GL_ARRAY_BUFFER, vertexCount * 2 * (GLsizeiptr)sizeof(GLfloat),
-                         tc0Ptr, sDynamicCacheHint ? GL_DYNAMIC_DRAW : GL_STATIC_DRAW);
-            glVertexAttribPointer(ATTRIB_LOCATION_TEXCOORD0, 2, GL_FLOAT, GL_FALSE, 0, 0);
-            uploads++;
-            uploadBytes += vertexCount * 2 * (int)sizeof(GLfloat);
-        }
-
-        if (hasTC1)
-        {
-            glBindBuffer(GL_ARRAY_BUFFER, e->vbo[4]);
-            glBufferData(GL_ARRAY_BUFFER, vertexCount * 2 * (GLsizeiptr)sizeof(GLfloat),
-                         tc1Ptr, sDynamicCacheHint ? GL_DYNAMIC_DRAW : GL_STATIC_DRAW);
-            glVertexAttribPointer(ATTRIB_LOCATION_TEXCOORD1, 2, GL_FLOAT, GL_FALSE, 0, 0);
-            uploads++;
-            uploadBytes += vertexCount * 2 * (int)sizeof(GLfloat);
-        }
-
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, e->ibo);
-        if (type == GL_UNSIGNED_INT)
-        {
-            glBufferData(GL_ELEMENT_ARRAY_BUFFER, count * (GLsizeiptr)sizeof(GLuint),
-                         indices, sDynamicCacheHint ? GL_DYNAMIC_DRAW : GL_STATIC_DRAW);
-            uploadBytes += count * (int)sizeof(GLuint);
-        }
-        else
-        {
-            if (count > sIdxConvertBufCap)
-            {
-                int newCap = count > sIdxConvertBufCap * 2 ? count : sIdxConvertBufCap * 2;
-                if (newCap < 256) newCap = 256;
-                free(sIdxConvertBuf);
-                sIdxConvertBuf = (GLuint*)malloc(newCap * sizeof(GLuint));
-                sIdxConvertBufCap = newCap;
-            }
-            const GLushort* src = (const GLushort*)indices;
-            for (GLsizei i = 0; i < count; i++)
-                sIdxConvertBuf[i] = (GLuint)src[i];
-
-            glBufferData(GL_ELEMENT_ARRAY_BUFFER, count * (GLsizeiptr)sizeof(GLuint),
-                         sIdxConvertBuf, sDynamicCacheHint ? GL_DYNAMIC_DRAW : GL_STATIC_DRAW);
-            uploadBytes += count * (int)sizeof(GLuint);
-        }
-        uploads++;
+        GLPackedBuffers_BindIndices(e->ibo, indices, count, type,
+            sDynamicCacheHint ? GL_DYNAMIC_DRAW : GL_STATIC_DRAW, !reuseIndices, &uploads, &uploadBytes);
+        if (!reuseIndices)
+            e->uploaded_index_count = count;
 
         e->pos_ptr = posPtr;
         e->norm_ptr = normPtr;
@@ -548,12 +498,15 @@ void CompatGL_DrawElements(GLenum mode, GLsizei count, GLenum type, const void* 
         e->color_type = colorTypeKey;
         e->signature = 0;
         e->dynamic = sDynamicCacheHint;
+        sIndexedDrawHints[bucket] = evict;
+        cacheIdx = evict;
         e->lru_tick = ++sDCTick;
         e->valid = 1;
     }
 
     // ── DRAW ─────────────────────────────────────────────────────────
-    glDrawElements(mode, count, GL_UNSIGNED_INT, 0);
+    if (gDebugMode != 3 || !GLWireframeTryDrawWithBinding(mode, count, type, indices, 0, sDC[cacheIdx].ibo, glDrawElements))
+        glDrawElements(mode, count, type, 0);
 
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
@@ -680,7 +633,7 @@ void CompatGL_DrawArrays(GLenum mode, GLint first, GLsizei count)
         uint64_t oldest = UINT64_MAX;
         for (int ci = 0; ci < DRAW_CACHE_SIZE; ci++)
         {
-            if (!sDC[ci].valid) { evict = ci; break; }
+            if (!sDC[ci].valid && !sDC[ci].idx_count) { evict = ci; break; }
             if (sDC[ci].lru_tick < oldest) { oldest = sDC[ci].lru_tick; evict = ci; }
         }
 
@@ -776,7 +729,8 @@ void CompatGL_DrawArrays(GLenum mode, GLint first, GLsizei count)
     }
 
     // ── DRAW (no index buffer) ───────────────────────────────────────
-    glDrawArrays(mode, 0, count);
+    if (gDebugMode != 3 || !GLWireframeTryDrawWithBinding(mode, count, 0, NULL, 0, 0, glDrawElements))
+        glDrawArrays(mode, 0, count);
 
     glBindBuffer(GL_ARRAY_BUFFER, 0);
 

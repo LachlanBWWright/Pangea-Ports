@@ -128,8 +128,6 @@ extern "C" {
 #define GL_TEXTURE_1D                   0x0DE0
 #define GL_ALL_ATTRIB_BITS              0xFFFFFFFF
 
-#define GL_BACK_LEFT                    0x0402
-#define GL_BACK_RIGHT                   0x0403
 #define GL_FRONT_LEFT                   0x0400
 #define GL_FRONT_RIGHT                  0x0401
 #define GL_BACK                         0x0405
@@ -251,7 +249,6 @@ void glGetBooleanv(GLenum pname, GLboolean *data);  // intercepts GL_DEPTH_WRITE
 void glDepthMask(GLboolean flag);                   // tracks s_depth_mask for glGetBooleanv
 void glPushAttrib(GLbitfield mask);
 void glPopAttrib(void);
-void glDrawBuffer(GLenum buf);
 
 // Apple-extension stubs (not needed on Emscripten)
 typedef void *GLfenceAPPLE;

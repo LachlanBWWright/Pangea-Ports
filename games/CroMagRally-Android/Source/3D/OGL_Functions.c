@@ -11,7 +11,7 @@
 
 #include "game.h"
 
-#ifndef __EMSCRIPTEN__
+#if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
 
 PFNGLACTIVETEXTUREARBPROC       procptr_glActiveTextureARB      = NULL;
 PFNGLCLIENTACTIVETEXTUREARBPROC procptr_glClientActiveTextureARB = NULL;
@@ -45,6 +45,7 @@ void OGL_InitFunctions(void)
 // to the real GLES2 glActiveTexture so CompatGL_ActiveTexture works.
 // PFNGLACTIVETEXTUREARBPROC is only in SDL_opengl.h; define the typedef manually.
 typedef void (*PFNGLACTIVETEXTUREARBPROC)(GLenum texture);
+#undef glActiveTexture
 PFNGLACTIVETEXTUREARBPROC procptr_glActiveTextureARB = (PFNGLACTIVETEXTUREARBPROC) glActiveTexture;
 
 void OGL_InitFunctions(void)

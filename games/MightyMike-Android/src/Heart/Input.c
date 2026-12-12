@@ -19,6 +19,7 @@
 #include "window.h"
 #include "structures.h"
 #include "externs.h"
+#include "renderdrivers.h"
 
 /**********************/
 /*     PROTOTYPES     */
@@ -122,8 +123,15 @@ void UpdateInput(void)
 			return;
 
 		case SDL_EVENT_WINDOW_RESIZED:
+		case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
 			OnChangeIntegerScaling();
 			break;
+
+#if !GLRENDER
+		case SDL_EVENT_RENDER_DEVICE_RESET:
+			SDLRender_ResetTexture();
+			break;
+#endif
 
 		case SDL_EVENT_TEXT_INPUT:
 			SDL_snprintf(gTextInput, sizeof(gTextInput), "%s", event.text.text);

@@ -309,10 +309,6 @@ static void PlayGame_Adventure(void)
 
 		InitLevel();
 
-#ifdef PANGEA_ENABLE_SCRIPTING
-		Nanosaur2Script_OnLevelLoad(gLevelNum);
-#endif
-
 
 			/***********/
 	        /* PLAY IT */
@@ -609,6 +605,10 @@ float				metadataValue;
 	InitEffects();
 	InitSparkles();
 	InitItemsManager();
+#ifdef PANGEA_ENABLE_SCRIPTING
+	if (PangeaScript_IsEnabled())
+		Nanosaur2Script_OnLevelLoad(gLevelNum);
+#endif
 
 
 			/****************/
@@ -1204,16 +1204,8 @@ static void DrawLevelCallback(void)
 		switch(gCameraMode[p])
 		{
 			case	CAMERA_MODE_NORMAL:
-					if (IsStereoShutter())
-					{
-						gAnaglyphFocallength	= 280.0f;
-						gAnaglyphEyeSeparation 	= 45.0f;
-					}
-					else
-					{
-						gAnaglyphFocallength	= 260.0f;
-						gAnaglyphEyeSeparation 	= 35.0f;
-					}
+					gAnaglyphFocallength	= 260.0f;
+					gAnaglyphEyeSeparation 	= 35.0f;
 					break;
 
 			case	CAMERA_MODE_FIRSTPERSON:
@@ -1568,7 +1560,7 @@ unsigned long	someLong;
 #endif
 		{
 			gNumPlayers = 1;
-			gVSMode = VS_MODE_NONE;
+			gVSMode = GetVSModeForLevel(gLevelNum);
 		}
 		gPlayingFromSavedGame = false;
 		gSkipLevelIntro = true;
@@ -1581,9 +1573,6 @@ unsigned long	someLong;
 		Nanosaur2Script_LoadLevelConfig(gLevelNum);
 #endif
 		InitLevel();
-#ifdef PANGEA_ENABLE_SCRIPTING
-		Nanosaur2Script_OnLevelLoad(gLevelNum);
-#endif
 		PlayLevel();
 #ifdef PANGEA_ENABLE_SCRIPTING
 		if (gLevelCompleted)

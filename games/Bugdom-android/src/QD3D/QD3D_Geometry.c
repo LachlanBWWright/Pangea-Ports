@@ -181,7 +181,7 @@ void QD3D_DisposeShards(void)
 		ShardType* shard = &gShards[i];
 		if (shard->mesh)
 		{
-			Q3TriMeshData_Dispose(shard->mesh);
+			Render_DisposeMesh(shard->mesh);
 			shard->mesh = NULL;
 		}
 	}

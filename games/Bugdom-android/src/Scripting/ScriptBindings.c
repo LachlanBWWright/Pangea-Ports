@@ -95,12 +95,21 @@ static void MoveScriptedSplineObject(ObjNode* object)
 static PangeaScriptStatus SpawnNativeItem(const char* id, float x, float y, float z, const int params[4], PangeaScriptObjectHandle* outHandle)
 {
 	(void) y;
+	const int nativeType = PangeaScript_ResolveNativeItemType(id);
+	if (nativeType == 5)
+	{
+		if (params[0] > 1)
+			return PANGEA_SCRIPT_BAD_ARGUMENT;
+		if (gLevelType != LEVEL_TYPE_LAWN)
+			return PANGEA_SCRIPT_INCOMPATIBLE_ITEM;
+	}
+
 	TerrainItemEntryType* item = AcquireScriptTerrainItem();
 	if (!item) return PANGEA_SCRIPT_RUNTIME_ERROR;
 	item->x = (uint32_t) x;
 	item->y = (uint32_t) z;
 	for (int i = 0; i < 4; i++) item->parm[i] = (Byte) params[i];
-	if (!BugdomSpawnTerrainItem(PangeaScript_ResolveNativeItemType(id), item, (long) x, (long) z))
+	if (!BugdomSpawnTerrainItem(nativeType, item, (long) x, (long) z))
 	{
 		gScriptTerrainItemOccupied[item - gScriptTerrainItems] = false;
 		return PANGEA_SCRIPT_INCOMPATIBLE_ITEM;

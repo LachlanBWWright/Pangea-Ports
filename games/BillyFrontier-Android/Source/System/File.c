@@ -738,11 +738,8 @@ static void ReadLevelMetadata(void)
 	SDL_memcpy(json, *hand, (size_t) size);
 	ReleaseResource(hand);
 
-	/* Require a complete JSON document and the editor's version/game marker before activating any key. */
 	if (!MetadataJSONLooksValid(json)
-		|| !PangeaLevelMetadataJSONIsValid(json, (size_t)size, "billyfrontier")
-		|| !strstr(json, "\"schemaVersion\":1") || !strstr(json, "\"game\":\"billyfrontier\"")
-		|| !strstr(json, "\"properties\":{") )
+		|| !PangeaLevelMetadataJSONIsValid(json, (size_t)size, "billyfrontier"))
 	{
 		SafeDisposePtr(json);
 		return;

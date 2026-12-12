@@ -69,6 +69,7 @@ OGLPoint3D			gSmokeColumnPoints[MAX_TRAIL_SEGMENTS * NUM_RING_POINTS];
 OGLColorRGBA		gSmokeColumnColors[MAX_TRAIL_SEGMENTS * NUM_RING_POINTS];
 OGLTextureCoord		gSmokeColumnUVs[MAX_TRAIL_SEGMENTS * NUM_RING_POINTS];
 MOTriangleIndecies	gSmokeColumnTriangles[MAX_TRAIL_SEGMENTS * (NUM_RING_POINTS-1) * 2];
+static MOTriangleIndecies gStreakTriangles[(MAX_TRAIL_SEGMENTS-1) * 2];
 
 
 MOVertexArrayData	gSmokeColumnMesh;
@@ -84,6 +85,20 @@ int		i;
 	for (i = 0; i < MAX_VAPORTRAILS; i++)
 	{
 		gVaporTrails[i].isActive = false;
+	}
+
+	MOTriangleIndecies* smoke = gSmokeColumnTriangles;
+	for (int segment = 0; segment < MAX_TRAIL_SEGMENTS - 1; segment++)
+	{
+		int p = segment * 2;
+		gStreakTriangles[p] = (MOTriangleIndecies){{p, p+1, p+3}};
+		gStreakTriangles[p+1] = (MOTriangleIndecies){{p+2, p, p+3}};
+		for (int side = 0; side < NUM_RING_POINTS - 1; side++)
+		{
+			int v = segment * NUM_RING_POINTS + side;
+			*smoke++ = (MOTriangleIndecies){{v+NUM_RING_POINTS, v+1, v}};
+			*smoke++ = (MOTriangleIndecies){{v+NUM_RING_POINTS, v+NUM_RING_POINTS+1, v+1}};
+		}
 	}
 
 	gSmokeColumnMesh.numMaterials 	= -1;
@@ -457,7 +472,6 @@ float	size,dist;
 	VaporTrailType*			trail			= &gVaporTrails[i];
 	const OGLVector3D		up				= {0,1,0};
 	const OGLPoint3D*		camCoords		= &gGameViewInfoPtr->cameraPlacement.cameraLocation;
-	MOTriangleIndecies*		triPtr			= &gSmokeColumnTriangles[0];
 	const float				halfThickness	= trail->size * 30 / 2.0f;
 	OGLPoint3D				viewSpaceTrailPoint[MAX_TRAIL_SEGMENTS];
 	OGLMatrix4x4			billboardMatrix;
@@ -468,6 +482,7 @@ float	size,dist;
 
 	gSmokeColumnMesh.numPoints 		= 2 * trail->numSegments;
 	gSmokeColumnMesh.numTriangles 	= 2 * (trail->numSegments-1);
+	gSmokeColumnMesh.triangles = gStreakTriangles;
 
 
 			/* TRANSFORM ALL TRAIL POINTS TO VIEW-SPACE */
@@ -524,24 +539,6 @@ float	size,dist;
 		if (p >= trail->numSegments-1)
 			continue;
 
-			/*******************************************/
-			/* NOW BUILD THE TRIANGLES FROM THE POINTS */
-			/*******************************************/
-
-				/* TRIANGLE A */
-
-		triPtr->vertexIndices[0] = p2 + 0;		// hi pt
-		triPtr->vertexIndices[1] = p2 + 1;		// lo pt
-		triPtr->vertexIndices[2] = p2 + 3;		// lo pt in next seg
-		triPtr++;								// point to next tri
-
-				/* TRIANGLE B */
-
-		triPtr->vertexIndices[0] = p2 + 2;		// hi pt in next seg
-		triPtr->vertexIndices[1] = p2 + 0;		// hi pt
-		triPtr->vertexIndices[2] = p2 + 3;		// lo pt in next seg
-		triPtr++;								// point to next triangle
-
 			/**************/
 			/* SET COLORS */
 			/**************/
@@ -560,8 +557,6 @@ float	size,dist;
 	MO_DrawMaterial(gColorStreakMaterial);		// activate material
 	CompatGL_InvalidateCachePtr(gSmokeColumnMesh.points);
 	CompatGL_InvalidateCachePtr(gSmokeColumnMesh.colorsFloat);
-	CompatGL_InvalidateCachePtr(gSmokeColumnMesh.uvs[0]);
-	CompatGL_InvalidateCachePtr(gSmokeColumnMesh.triangles);
 	MO_DrawGeometry_VertexArray(&gSmokeColumnMesh);
 
 	OGL_PopState();
@@ -574,12 +569,11 @@ float	size,dist;
 
 static void DrawVaporTrail_SmokeColumn(int	i)
 {
-int				p,j,n,pointNum;
+int				p,j,n;
 float			u,v,uOff;
 OGLVector3D		dir;
 OGLMatrix4x4	m,m2;
 const OGLVector3D from = {0,1,0};
-MOTriangleIndecies	*triPtr;
 float			fps = gFramesPerSecondFrac;
 
 	uOff = gVaporTrails[i].uOff += fps * .3f;
@@ -588,6 +582,7 @@ float			fps = gFramesPerSecondFrac;
 
 	gSmokeColumnMesh.numPoints 		= gVaporTrails[i].numSegments * NUM_RING_POINTS;
 	gSmokeColumnMesh.numTriangles 	= n * (NUM_RING_POINTS-1) * 2;
+	gSmokeColumnMesh.triangles = gSmokeColumnTriangles;
 
 				/**************************************************/
 				/* FIRST BUILD ALL OF THE POINTS FOR THE GEOMETRY */
@@ -624,35 +619,6 @@ float			fps = gFramesPerSecondFrac;
 
 	}
 
-
-			/*******************************************/
-			/* NOW BUILD THE TRIANGLES FROM THE POINTS */
-			/*******************************************/
-
-	triPtr = &gSmokeColumnTriangles[0];										// point to triangle list
-
-	for (p = 0; p < n; p++)													// for each segment
-	{
-		pointNum = p * NUM_RING_POINTS;										// calc index into point list to start this ring
-
-		for (j = 0; j < (NUM_RING_POINTS-1); j++)							// build 2 triangles for each point in the ring
-		{
-					/* TRIANGLE A */
-
-			triPtr->vertexIndices[2] = pointNum + j;
-			triPtr->vertexIndices[1] = pointNum + j + 1;				// next pt over
-			triPtr->vertexIndices[0] = pointNum + j + NUM_RING_POINTS;		// pt in next segment
-			triPtr++;														// point to next triangle
-
-					/* TRIANGLE B */
-
-			triPtr->vertexIndices[2] = pointNum + j + 1;					// next pt over
-			triPtr->vertexIndices[1] = pointNum + j + 1 + NUM_RING_POINTS;		// pt in next segment
-
-			triPtr->vertexIndices[0] = pointNum + j + NUM_RING_POINTS;
-			triPtr++;														// point to next triangle
-		}
-	}
 
 			/*************************/
 			/* SET RING COLORS & UVS */
@@ -692,7 +658,6 @@ float			fps = gFramesPerSecondFrac;
 	CompatGL_InvalidateCachePtr(gSmokeColumnMesh.points);
 	CompatGL_InvalidateCachePtr(gSmokeColumnMesh.colorsFloat);
 	CompatGL_InvalidateCachePtr(gSmokeColumnMesh.uvs[0]);
-	CompatGL_InvalidateCachePtr(gSmokeColumnMesh.triangles);
 	MO_DrawGeometry_VertexArray(&gSmokeColumnMesh);
 
 	OGL_PopState();

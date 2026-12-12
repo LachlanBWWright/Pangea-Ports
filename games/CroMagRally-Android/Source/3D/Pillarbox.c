@@ -8,8 +8,34 @@
 static MOMaterialObject*	gPillarboxMaterial = nil;
 static float				gPillarboxBrightness = 0;
 
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+static ModernGLGeometry* gPillarboxTextureGeometry;
+static ModernGLGeometry* gPillarboxShadowGeometry;
+
+static void EndPillarboxTexture(void)
+{
+	ModernGL_EndRetainedQuads(&gPillarboxTextureGeometry);
+}
+
+static void EndPillarboxShadow(void)
+{
+	ModernGL_EndRetainedQuads(&gPillarboxShadowGeometry);
+}
+#else
+static void EndPillarboxTexture(void) { glEnd(); }
+static void EndPillarboxShadow(void) { glEnd(); }
+#endif
+
 void DisposePillarboxMaterial(void)
 {
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+	if (gPillarboxTextureGeometry)
+		ModernGL_FreeGeometry(gPillarboxTextureGeometry);
+	if (gPillarboxShadowGeometry)
+		ModernGL_FreeGeometry(gPillarboxShadowGeometry);
+	gPillarboxTextureGeometry = NULL;
+	gPillarboxShadowGeometry = NULL;
+#endif
 	if (gPillarboxMaterial)
 	{
 		MO_DisposeObjectReference(gPillarboxMaterial);
@@ -91,7 +117,7 @@ static void DrawPillarbox(ObjNode* objNode)
 		glTexCoord2f(tcR2, tcB);		glVertex3f(qR2, qB, z);
 		glTexCoord2f(tcR2, tcT);		glVertex3f(qR2, qT, z);
 		glTexCoord2f(tcL2, tcT);		glVertex3f(qL2, qT, z);
-		glEnd();
+		EndPillarboxTexture();
 
 		glEnable(GL_BLEND);
 		glDisable(GL_TEXTURE_2D);
@@ -107,7 +133,7 @@ static void DrawPillarbox(ObjNode* objNode)
 		glColor4f(0,0,0,shadowOpacity);
 		glVertex3f(qR2, qB, z);
 		glVertex3f(qR2, qT, z);
-		glEnd();
+		EndPillarboxShadow();
 	}
 	else // tallscreen
 	{
@@ -158,7 +184,7 @@ static void DrawPillarbox(ObjNode* objNode)
 		glTexCoord2f(tcR, tcB2);		glVertex3f(qR, qB2, z);
 		glTexCoord2f(tcR, tcT2);		glVertex3f(qR, qT2, z);
 		glTexCoord2f(tcL, tcT2);		glVertex3f(qL, qT2, z);
-		glEnd();
+		EndPillarboxTexture();
 
 		glEnable(GL_BLEND);
 		glDisable(GL_TEXTURE_2D);
@@ -174,7 +200,7 @@ static void DrawPillarbox(ObjNode* objNode)
 		glColor4f(0,0,0,shadowOpacity);
 		glVertex3f(qR, qT2, z);		// Quad 2 (bottom)
 		glVertex3f(qL, qT2, z);
-		glEnd();
+		EndPillarboxShadow();
 	}
 }
 

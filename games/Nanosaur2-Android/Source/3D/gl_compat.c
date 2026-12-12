@@ -22,6 +22,13 @@
 
 #if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
 
+#include "GLVertexStreams.h"
+#include "GLQuadBuffer.h"
+#include "GLSmallVertexCache.h"
+#include "GLWireframe.h"
+#include "RenderCacheLookup.h"
+
+static GLboolean s_wireframe;
 #include <string.h>
 #include <math.h>
 #include <stdlib.h>
@@ -38,7 +45,7 @@
 #define MATRIX_STACK_DEPTH 32
 #define IMMED_MAX_VERTS   16384
 
-// Draw cache: LRU cache of interleaved VBO + IBO for static geometry.
+// Draw cache: vertex streams and index buffers stay resident between draws.
 // Keyed by (vertex pointer, vertex count, normal/color/texcoord pointers,
 // index pointer, index count, and attrib-enabled mask) so that static meshes
 // (terrain tiles, model geometry) are uploaded to the GPU only once and then
@@ -205,9 +212,9 @@ typedef struct {
     float nx,ny,nz;
     float r,g,b,a;
     float s0,t0;
-    float s1,t1;
 } ImmVert;
 static ImmVert s_imm_verts[IMMED_MAX_VERTS];
+static GLQuadBuffer s_imm_quads;
 static int     s_imm_count = 0;
 static GLenum  s_imm_prim  = GL_TRIANGLES;
 static int     s_in_begin  = 0;
@@ -250,15 +257,20 @@ typedef struct {
     int         v_count;     // number of vertices
     int         idx_count;   // number of index elements
     int         idx_type;    // GL_UNSIGNED_SHORT or GL_UNSIGNED_INT
+    GLenum      idx_source_type;
     uint8_t     valid;       // 0 = evicted / invalidated
+    unsigned    dirtyStreams;
+    int         vertexLayout[6];
     // Value
     GLuint      vao;         // VAO that records attribute layout + VBO/IBO binding
-    GLuint      vbo;         // GPU vertex buffer (interleaved)
+    GLuint      vbo;         // GPU vertex buffer (one contiguous range per attribute)
     GLuint      ibo;         // GPU index buffer
     uint64_t    lru_tick;    // monotonically increasing tick for LRU eviction
 } DrawCacheEntry;
 
 static DrawCacheEntry s_draw_cache[DRAW_CACHE_SIZE];
+static uint16_t s_draw_cache_hints[2 * DRAW_CACHE_SIZE];
+static GLVertexStreamScratch s_vertexStreamScratch;
 static uint64_t       s_cache_lru_tick = 0;
 static int            s_force_cache_miss = -1;
 
@@ -274,11 +286,6 @@ static int            s_force_cache_miss = -1;
 #define UDIRTY_ALL       (0xFFu)
 
 static unsigned int s_uniform_dirty = UDIRTY_ALL;  // all dirty at init
-
-// ── Static pre-allocated buffer for glEnd() quad→triangle conversion ──────────
-// Avoids malloc/free per glEnd() call for GL_QUADS primitives.
-// Worst case: IMMED_MAX_VERTS / 4 quads * 6 triangles = 1.5× raw count.
-static ImmVert s_imm_quad_buf[IMMED_MAX_VERTS * 3 / 2];
 
 // Attribute locations (bound at compile time to fixed slots)
 #define ATTRIB_POSITION  0
@@ -553,17 +560,23 @@ static void upload_uniforms(void) {
 // Find cache entry matching the current draw state or return -1.
 static int dc_find(const void *v_ptr, int v_count, const void *n_ptr,
                    const void *c_ptr, const void *t0_ptr, const void *t1_ptr,
-                   const void *idx_ptr, int idx_count, int idx_type)
+                   const void *idx_ptr, int idx_count, int idx_type, GLenum idx_source_type,
+                   const int vertexLayout[6])
 {
-    for (int i = 0; i < DRAW_CACHE_SIZE; i++) {
+    unsigned bucket = RenderCacheLookupBucket(v_ptr, idx_ptr, 2 * DRAW_CACHE_SIZE);
+    int hint = s_draw_cache_hints[bucket];
+    for (int offset = 0; offset < DRAW_CACHE_SIZE; offset++) {
+        int i = (hint + offset) % DRAW_CACHE_SIZE;
         DrawCacheEntry *e = &s_draw_cache[i];
         if (!e->valid) continue;
         if (e->v_ptr    == v_ptr   && e->v_count  == v_count  &&
             e->n_ptr    == n_ptr   && e->c_ptr    == c_ptr    &&
             e->t0_ptr   == t0_ptr  && e->t1_ptr   == t1_ptr   &&
             e->idx_ptr  == idx_ptr && e->idx_count == idx_count &&
-            e->idx_type == idx_type)
+            e->idx_type == idx_type && e->idx_source_type == idx_source_type &&
+            memcmp(e->vertexLayout, vertexLayout, sizeof(e->vertexLayout)) == 0)
         {
+            s_draw_cache_hints[bucket] = i;
             return i;
         }
     }
@@ -575,8 +588,8 @@ static int dc_find_lru(void)
 {
     int best = 0;
     uint64_t best_tick = s_draw_cache[0].lru_tick;
-    for (int i = 1; i < DRAW_CACHE_SIZE; i++) {
-        if (!s_draw_cache[i].valid) return i;  // prefer an already-invalid slot
+    for (int i = 0; i < DRAW_CACHE_SIZE; i++) {
+        if (!s_draw_cache[i].valid && !s_draw_cache[i].idx_ptr) return i;
         if (s_draw_cache[i].lru_tick < best_tick) {
             best_tick = s_draw_cache[i].lru_tick;
             best = i;
@@ -602,7 +615,14 @@ static bool force_cache_misses(void)
 // DustDevil.c, and Confetti.c call this after per-frame geometry updates.
 void COMPAT_GL_InvalidateCachePtr(const void *ptr)
 {
+    if (!ptr) return;
     for (int i = 0; i < DRAW_CACHE_SIZE; i++) {
+        DrawCacheEntry* entry = &s_draw_cache[i];
+        entry->dirtyStreams |= ((entry->v_ptr == ptr) << GL_STREAM_POSITION)
+            | ((entry->n_ptr == ptr) << GL_STREAM_NORMAL)
+            | ((entry->c_ptr == ptr) << GL_STREAM_COLOR)
+            | ((entry->t0_ptr == ptr) << GL_STREAM_UV0)
+            | ((entry->t1_ptr == ptr) << GL_STREAM_UV1);
         if (s_draw_cache[i].v_ptr   == ptr ||
             s_draw_cache[i].n_ptr   == ptr ||
             s_draw_cache[i].c_ptr   == ptr ||
@@ -613,6 +633,8 @@ void COMPAT_GL_InvalidateCachePtr(const void *ptr)
             if (s_draw_cache[i].valid)
                 gCacheInvalidationsThisFrame++;
             s_draw_cache[i].valid = 0;
+            if (s_draw_cache[i].idx_ptr == ptr)
+                s_draw_cache[i].idx_ptr = NULL;
         }
     }
 }
@@ -621,7 +643,8 @@ void COMPAT_GL_InvalidateCachePtr(const void *ptr)
 // encapsulates all VBO/IBO bindings + vertex attribute pointers in one call.
 static void dc_bind_and_draw(DrawCacheEntry *e, GLenum mode, GLsizei count, int effective_type) {
     glBindVertexArray(e->vao);
-    REAL_glDrawElements(mode, count, (GLenum)effective_type, 0);
+    if (!s_wireframe || !GLWireframeTryDrawWithBinding(mode, count, e->idx_source_type, e->idx_ptr, 0, e->ibo, REAL_glDrawElements))
+        REAL_glDrawElements(mode, count, (GLenum)effective_type, 0);
     glBindVertexArray(0);
 }
 
@@ -1188,7 +1211,7 @@ void glDrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices
 }
 
 void glDrawElements_WithVertexCount(GLenum mode, GLsizei count, GLenum type, const void *indices, int vertex_count) {
-    if (!s_ca_vertex.ptr || count <= 0) return;
+    if (!s_ca_vertex.ptr || count <= 0 || vertex_count <= 0) return;
 
     upload_uniforms();
     gDrawCallsThisFrame++;
@@ -1204,6 +1227,8 @@ void glDrawElements_WithVertexCount(GLenum mode, GLsizei count, GLenum type, con
     const void *t1_ptr = (s_ca_texcoord[1].enabled && s_ca_texcoord[1].ptr) ? s_ca_texcoord[1].ptr     : NULL;
 
     // Determine the final index type (we may convert UINT→USHORT below)
+    const int vertexLayout[] = {s_ca_vertex.size, s_ca_vertex.stride, s_ca_normal.stride,
+        s_ca_color.stride, s_ca_texcoord[0].stride, s_ca_texcoord[1].stride};
     int effective_type = type;
 #if !defined(USE_WEBGL2) && !defined(__ANDROID__)
     if (type == GL_UNSIGNED_INT && vertex_count <= 65535) effective_type = GL_UNSIGNED_SHORT;
@@ -1211,10 +1236,10 @@ void glDrawElements_WithVertexCount(GLenum mode, GLsizei count, GLenum type, con
 
     gCacheLookupsThisFrame++;
     int cache_idx = -1;
-    if (!force_cache_misses())
+    if (!force_cache_misses() && (c_ptr || !s_ca_color.enabled))
     {
         cache_idx = dc_find(s_ca_vertex.ptr, vertex_count, n_ptr, c_ptr, t0_ptr, t1_ptr,
-                            indices, count, effective_type);
+                            indices, count, effective_type, type, vertexLayout);
     }
     if (cache_idx >= 0) {
         // ── Cache HIT: bind cached VBO/IBO and draw ───────────────────────────
@@ -1226,16 +1251,34 @@ void glDrawElements_WithVertexCount(GLenum mode, GLsizei count, GLenum type, con
         return;
     }
 
-    // ── Cache MISS: build interleaved vertex buffer (CPU only) ───────────────
     gCacheMissesThisFrame++;
 
-    // Step 1: build the CPU-side interleaved buffer (no GPU upload yet)
-    int vbo_bytes = build_interleave_buffer(vertex_count);
-    if (vbo_bytes < 0) return;
+    int slot = dc_find_lru();
+    bool reuseIndices = false;
+    bool reuseVertices = false;
+    if (!force_cache_misses()) {
+        int bestScore = 0;
+        for (int i = 0; i < DRAW_CACHE_SIZE; i++) {
+            DrawCacheEntry *entry = &s_draw_cache[i];
+            bool sameVertices = entry->vbo && entry->v_ptr == s_ca_vertex.ptr && entry->v_count == vertex_count;
+            bool sameIndices = entry->ibo && entry->idx_ptr == indices && entry->idx_count == count &&
+                entry->idx_type == effective_type && entry->idx_source_type == type;
+            int score = 2 * sameVertices + sameIndices;
+            if (score <= bestScore)
+                continue;
+            bestScore = score;
+            slot = i;
+            reuseVertices = sameVertices;
+            reuseIndices = sameIndices;
+            if (score == 3)
+                break;
+        }
+    }
 
     // Step 2: convert / prepare the index buffer into s_index_conv_buf if needed
     int ibo_bytes = 0;
-    if (type == GL_UNSIGNED_INT) {
+    const void *ibo_src = indices;
+    if (!reuseIndices && type == GL_UNSIGNED_INT) {
 #if defined(USE_WEBGL2) || defined(__ANDROID__)
         ibo_bytes = count * (int)sizeof(GLuint);
         effective_type = GL_UNSIGNED_INT;
@@ -1244,11 +1287,14 @@ void glDrawElements_WithVertexCount(GLenum mode, GLsizei count, GLenum type, con
         if (vertex_count <= 65535) {
             int needed_size = count * (int)sizeof(GLushort);
             if (needed_size > s_index_conv_buf_capacity) {
-                s_index_conv_buf = (GLushort *)realloc(s_index_conv_buf, needed_size);
+                GLushort* grown = realloc(s_index_conv_buf, needed_size);
+                if (!grown) return;
+                s_index_conv_buf = grown;
                 s_index_conv_buf_capacity = needed_size;
             }
             const GLuint *uint_idx = (const GLuint *)indices;
             for (int i = 0; i < count; i++) s_index_conv_buf[i] = (GLushort)uint_idx[i];
+            ibo_src = s_index_conv_buf;
             ibo_bytes = needed_size;
             effective_type = GL_UNSIGNED_SHORT;
         } else {
@@ -1256,64 +1302,62 @@ void glDrawElements_WithVertexCount(GLenum mode, GLsizei count, GLenum type, con
             effective_type = GL_UNSIGNED_INT;
         }
 #endif
-    } else {
+    } else if (!reuseIndices) {
         GLsizei sz = (type == GL_UNSIGNED_SHORT) ? (GLsizei)sizeof(GLushort) : (GLsizei)sizeof(GLubyte);
         ibo_bytes = count * (int)sz;
     }
 
     // Step 3: claim a cache slot and upload directly into it.
     // Never call glDeleteBuffers at render time — it stalls the pipeline.
-    int slot = dc_find_lru();
     DrawCacheEntry *e = &s_draw_cache[slot];
     if (e->valid)
         gCacheEvictionsThisFrame++;
 
-    const int STRIDE_BYTES = (3+3+4+2+2) * (int)sizeof(float);
-    const void *ibo_src = (effective_type == GL_UNSIGNED_SHORT) ? (const void *)s_index_conv_buf : indices;
-
     StartProfilePhase(PROFILE_PHASE_GL_GEOMETRY_UPLOAD);
-    if (!e->vao) {
-        // First use of this slot: allocate persistent GPU objects once and record
-        // the vertex attribute layout in the VAO.
+    bool newVAO = !e->vao;
+    if (newVAO) {
         glGenVertexArrays(1, &e->vao);
         glGenBuffers(1, &e->vbo);
         glGenBuffers(1, &e->ibo);
+    }
 
-        glBindVertexArray(e->vao);
-        glBindBuffer(GL_ARRAY_BUFFER, e->vbo);
-        glBufferData(GL_ARRAY_BUFFER, vbo_bytes, s_interleave_buf, GL_DYNAMIC_DRAW);
-
-        glEnableVertexAttribArray(ATTRIB_POSITION);
-        glVertexAttribPointer(ATTRIB_POSITION,  3, GL_FLOAT, GL_FALSE, STRIDE_BYTES, (void*)(0*sizeof(float)));
-        glEnableVertexAttribArray(ATTRIB_NORMAL);
-        glVertexAttribPointer(ATTRIB_NORMAL,    3, GL_FLOAT, GL_FALSE, STRIDE_BYTES, (void*)(3*sizeof(float)));
-        glEnableVertexAttribArray(ATTRIB_COLOR);
-        glVertexAttribPointer(ATTRIB_COLOR,     4, GL_FLOAT, GL_FALSE, STRIDE_BYTES, (void*)(6*sizeof(float)));
-        glEnableVertexAttribArray(ATTRIB_TEXCOORD0);
-        glVertexAttribPointer(ATTRIB_TEXCOORD0, 2, GL_FLOAT, GL_FALSE, STRIDE_BYTES, (void*)(10*sizeof(float)));
-        glEnableVertexAttribArray(ATTRIB_TEXCOORD1);
-        glVertexAttribPointer(ATTRIB_TEXCOORD1, 2, GL_FLOAT, GL_FALSE, STRIDE_BYTES, (void*)(12*sizeof(float)));
-
-        // Bind IBO inside VAO scope — WebGL2 stores the IBO binding in the VAO.
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, e->ibo);
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER, ibo_bytes, ibo_src, GL_DYNAMIC_DRAW);
-
-        glBindVertexArray(0);
-    } else {
-        // Reuse existing VAO/VBO/IBO — re-upload data only, NO delete/gen.
-        glBindBuffer(GL_ARRAY_BUFFER, e->vbo);
-        glBufferData(GL_ARRAY_BUFFER, vbo_bytes, s_interleave_buf, GL_DYNAMIC_DRAW);
+    const GLVertexStream streams[] = {
+        {s_ca_vertex.ptr, s_ca_vertex.stride ? s_ca_vertex.stride : 3 * (int)sizeof(float),
+            s_ca_vertex.size >= 3 ? 3 : 2, {0}},
+        {n_ptr, s_ca_normal.stride, 3, {0, 0, 1, 0}},
+        {c_ptr, s_ca_color.stride, 4, {s_current_color[0], s_current_color[1], s_current_color[2], s_current_color[3]}},
+        {t0_ptr, s_ca_texcoord[0].stride, 2, {0}},
+        {t1_ptr, s_ca_texcoord[1].stride, 2, {0}},
+    };
+    unsigned dirty = e->dirtyStreams
+        | ((e->n_ptr != n_ptr) << GL_STREAM_NORMAL)
+        | ((e->c_ptr != c_ptr) << GL_STREAM_COLOR)
+        | ((e->t0_ptr != t0_ptr) << GL_STREAM_UV0)
+        | ((e->t1_ptr != t1_ptr) << GL_STREAM_UV1);
+    if (!c_ptr && s_ca_color.enabled) dirty |= 1u << GL_STREAM_COLOR;
+    if (memcmp(e->vertexLayout, vertexLayout, sizeof(vertexLayout)) != 0) dirty = GL_STREAM_ALL;
+    int uploadCalls = 0;
+    glBindBuffer(GL_ARRAY_BUFFER, e->vbo);
+    int vbo_bytes = GLVertexStreams_Upload(&s_vertexStreamScratch, streams, vertex_count, dirty, !reuseVertices, &uploadCalls);
+    if (vbo_bytes < 0) {
         glBindBuffer(GL_ARRAY_BUFFER, 0);
-
-        // IBO must be updated inside the VAO scope so it stays recorded there.
+        EndProfilePhase(PROFILE_PHASE_GL_GEOMETRY_UPLOAD);
+        return;
+    }
+    if (newVAO || e->v_count != vertex_count || !reuseIndices) {
+        const GLuint attributes[] = {ATTRIB_POSITION, ATTRIB_NORMAL, ATTRIB_COLOR, ATTRIB_TEXCOORD0, ATTRIB_TEXCOORD1};
         glBindVertexArray(e->vao);
+        if (newVAO || e->v_count != vertex_count)
+            GLVertexStreams_Bind(attributes, vertex_count);
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, e->ibo);
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER, ibo_bytes, ibo_src, GL_DYNAMIC_DRAW);
+        if (!reuseIndices)
+            glBufferData(GL_ELEMENT_ARRAY_BUFFER, ibo_bytes, ibo_src, GL_DYNAMIC_DRAW);
         glBindVertexArray(0);
     }
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
     EndProfilePhase(PROFILE_PHASE_GL_GEOMETRY_UPLOAD);
 
-    gVerticesUploadedThisFrame += vertex_count;
+    if (vbo_bytes) gVerticesUploadedThisFrame += vertex_count;
     gBytesUploadedThisFrame    += vbo_bytes + ibo_bytes;
 
     e->v_ptr    = s_ca_vertex.ptr;
@@ -1325,7 +1369,11 @@ void glDrawElements_WithVertexCount(GLenum mode, GLsizei count, GLenum type, con
     e->v_count  = vertex_count;
     e->idx_count= count;
     e->idx_type = effective_type;
+    e->idx_source_type = type;
     e->valid    = 1;
+    s_draw_cache_hints[RenderCacheLookupBucket(e->v_ptr, indices, 2 * DRAW_CACHE_SIZE)] = slot;
+    e->dirtyStreams = 0;
+    memcpy(e->vertexLayout, vertexLayout, sizeof(vertexLayout));
     e->lru_tick    = ++s_cache_lru_tick;
 
     // Step 4: draw from the cached VAO (single bind instead of N attrib calls).
@@ -1350,7 +1398,8 @@ void glDrawArrays(GLenum mode, GLint first, GLsizei count) {
     s_ca_vertex.ptr = orig;
 
     gDrawCallsThisFrame++;
-    REAL_glDrawArrays(mode, 0, count);
+    if (!s_wireframe || !GLWireframeTryDrawWithBinding(mode, count, 0, NULL, 0, 0, REAL_glDrawElements))
+        REAL_glDrawArrays(mode, 0, count);
 
     disable_vertex_attribs();
 }
@@ -1389,7 +1438,6 @@ static void imm_emit(float x, float y, float z) {
     v->r  = s_current_color[0]; v->g  = s_current_color[1];
     v->b  = s_current_color[2]; v->a  = s_current_color[3];
     v->s0 = s_imm_cur_s0; v->t0 = s_imm_cur_t0;
-    v->s1 = 0; v->t1 = 0;
 }
 
 void glVertex2f(GLfloat x, GLfloat y) { imm_emit(x, y, 0); }
@@ -1400,68 +1448,30 @@ void glEnd(void) {
     if (!s_in_begin || s_imm_count == 0) { s_in_begin = 0; return; }
     s_in_begin = 0;
 
-    // Convert GL_QUADS/GL_POLYGON to triangles using the pre-allocated static buffer
-    ImmVert *src  = s_imm_verts;
-    int      nsrc = s_imm_count;
-    ImmVert *draw_buf = src;
-    int      draw_cnt = nsrc;
-    GLenum   draw_prim = s_imm_prim;
-
-    if (s_imm_prim == GL_QUADS && nsrc >= 4) {
-        int nquads = nsrc / 4;
-        int needed = nquads * 6;
-        if (needed <= (int)(sizeof(s_imm_quad_buf)/sizeof(s_imm_quad_buf[0]))) {
-            draw_cnt = 0;
-            for (int q = 0; q < nquads; q++) {
-                ImmVert *qv = &src[q*4];
-                s_imm_quad_buf[draw_cnt++] = qv[0]; s_imm_quad_buf[draw_cnt++] = qv[1]; s_imm_quad_buf[draw_cnt++] = qv[2];
-                s_imm_quad_buf[draw_cnt++] = qv[0]; s_imm_quad_buf[draw_cnt++] = qv[2]; s_imm_quad_buf[draw_cnt++] = qv[3];
-            }
-            draw_buf  = s_imm_quad_buf;
-            draw_prim = GL_TRIANGLES;
-        }
-    } else if (s_imm_prim == GL_POLYGON && nsrc >= 3) {
-        int needed = (nsrc - 2) * 3;
-        if (needed <= (int)(sizeof(s_imm_quad_buf)/sizeof(s_imm_quad_buf[0]))) {
-            draw_cnt = 0;
-            for (int i = 1; i < nsrc-1; i++) {
-                s_imm_quad_buf[draw_cnt++] = src[0];
-                s_imm_quad_buf[draw_cnt++] = src[i];
-                s_imm_quad_buf[draw_cnt++] = src[i+1];
-            }
-            draw_buf  = s_imm_quad_buf;
-            draw_prim = GL_TRIANGLES;
-        }
+    bool quads = s_imm_prim == GL_QUADS;
+    int quadCount = quads ? s_imm_count / 4 : 0;
+    int draw_cnt = quads ? quadCount * 4 : s_imm_count;
+    if (!draw_cnt) return;
+    GLenum draw_prim = s_imm_prim == GL_POLYGON ? GL_TRIANGLE_FAN : s_imm_prim;
+    if (quads) {
+        int indexBytes = GLQuadBuffer_Bind(&s_imm_quads, quadCount);
+        if (indexBytes < 0) return;
+        gBytesUploadedThisFrame += indexBytes;
     }
 
-    // Build interleaved VBO from the immediate-mode buffer
-    const int STRIDE = (3+3+4+2+2) * sizeof(float);
+    const int STRIDE = sizeof(ImmVert);
     int needed_bytes = draw_cnt * STRIDE;
-    if (needed_bytes > s_interleave_buf_capacity) {
-        s_interleave_buf = (float *)realloc(s_interleave_buf, needed_bytes);
-        s_interleave_buf_capacity = needed_bytes;
-    }
-    float *vbo_data = s_interleave_buf;
-    if (!vbo_data) return;
-
-    for (int i = 0; i < draw_cnt; i++) {
-        float *d = vbo_data + i*(3+3+4+2+2);
-        ImmVert *v = &draw_buf[i];
-        d[0]=v->x; d[1]=v->y; d[2]=v->z;
-        d[3]=v->nx; d[4]=v->ny; d[5]=v->nz;
-        d[6]=v->r; d[7]=v->g; d[8]=v->b; d[9]=v->a;
-        d[10]=v->s0; d[11]=v->t0;
-        d[12]=v->s1; d[13]=v->t1;
-    }
-
     StartProfilePhase(PROFILE_PHASE_GL_GEOMETRY_UPLOAD);
     glBindBuffer(GL_ARRAY_BUFFER, s_vbo);
-    glBufferData(GL_ARRAY_BUFFER, needed_bytes, vbo_data, GL_STREAM_DRAW);
+    size_t uploaded = needed_bytes;
+    if (!GLSmallVertexCache_Bind(s_imm_verts, uploaded, &uploaded))
+        glBufferData(GL_ARRAY_BUFFER, uploaded, s_imm_verts, GL_STREAM_DRAW);
     EndProfilePhase(PROFILE_PHASE_GL_GEOMETRY_UPLOAD);
 
     gDrawCallsThisFrame++;
-    gVerticesUploadedThisFrame += draw_cnt;
-    gBytesUploadedThisFrame    += needed_bytes;
+    if (uploaded)
+        gVerticesUploadedThisFrame += draw_cnt;
+    gBytesUploadedThisFrame    += (int)uploaded;
 
     glEnableVertexAttribArray(ATTRIB_POSITION);
     glVertexAttribPointer(ATTRIB_POSITION,  3, GL_FLOAT, GL_FALSE, STRIDE, (void*)(0*sizeof(float)));
@@ -1471,8 +1481,8 @@ void glEnd(void) {
     glVertexAttribPointer(ATTRIB_COLOR,     4, GL_FLOAT, GL_FALSE, STRIDE, (void*)(6*sizeof(float)));
     glEnableVertexAttribArray(ATTRIB_TEXCOORD0);
     glVertexAttribPointer(ATTRIB_TEXCOORD0, 2, GL_FLOAT, GL_FALSE, STRIDE, (void*)(10*sizeof(float)));
-    glEnableVertexAttribArray(ATTRIB_TEXCOORD1);
-    glVertexAttribPointer(ATTRIB_TEXCOORD1, 2, GL_FLOAT, GL_FALSE, STRIDE, (void*)(12*sizeof(float)));
+    glDisableVertexAttribArray(ATTRIB_TEXCOORD1);
+    glVertexAttrib2f(ATTRIB_TEXCOORD1, 0, 0);
 
     // Force use_color_array = true for immediate mode (we baked per-vertex color).
     // Also force texcoord[0] array enabled so the shader uses the texture when one
@@ -1489,17 +1499,24 @@ void glEnd(void) {
     // Restore dirty flags for color/texture after immediate mode
     s_uniform_dirty |= UDIRTY_COLOR | UDIRTY_TEXTURE;
 
-    REAL_glDrawArrays(draw_prim, 0, draw_cnt);
+    if (!s_wireframe || !GLWireframeTryDrawWithBinding(s_imm_prim, draw_cnt, 0, NULL, 0,
+        quads ? s_imm_quads.buffer : 0, REAL_glDrawElements)) {
+        if (quads)
+            REAL_glDrawElements(GL_TRIANGLES, quadCount * 6, GL_UNSIGNED_SHORT, 0);
+        else
+            REAL_glDrawArrays(draw_prim, 0, draw_cnt);
+    }
+    if (quads)
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
 
     disable_vertex_attribs();
     s_imm_count = 0;
 }
 
 // ── Stubs ─────────────────────────────────────────────────────────────────────
-void glPolygonMode(GLenum face, GLenum mode) { (void)face; (void)mode; }
+void glPolygonMode(GLenum face, GLenum mode) { (void)face; s_wireframe = mode == GL_LINE; }
 void glPushAttrib(GLbitfield mask) { (void)mask; }
 void glPopAttrib(void) {}
-void glDrawBuffer(GLenum buf) { (void)buf; }
 
 // glHint — WebGL only supports GL_GENERATE_MIPMAP_HINT; silently ignore
 // unsupported hints like GL_FOG_HINT to prevent GL_INVALID_ENUM errors.

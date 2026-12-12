@@ -385,6 +385,9 @@ void PlayArea_Tunnel(void)
 				/* MOVE OBJECTS */
 
 		StartProfilePhase(PROFILE_PHASE_GAME_LOGIC);
+#ifdef PANGEA_ENABLE_SCRIPTING
+		Bugdom2Script_OnFrame(gLevelNum, gGameFrameNum, gFramesPerSecondFrac, gGameLevelTimer);
+#endif
 		MoveEverything();
 		EndProfilePhase(PROFILE_PHASE_GAME_LOGIC);
 
@@ -409,6 +412,7 @@ void PlayArea_Tunnel(void)
 		CalcFramesPerSecond();
 
 		gGameFrameNum++;
+		gGameLevelTimer += gFramesPerSecondFrac;
 		EndProfilePhase(PROFILE_PHASE_SWAP_BUFFERS);
 
 

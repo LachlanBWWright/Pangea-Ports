@@ -457,6 +457,8 @@ short					f;
 				continue;
 			}
 
+			bool colorsChanged = false;
+			OGLColorRGBA* colors = gFenceVertexArrays[buffNum].fenceColors[f];
 			for (i = j = 0; i < numNubs; i++, j+=2)
 			{
 					/* CALC & SET TRANSPARENCY */
@@ -477,8 +479,15 @@ short					f;
 						alpha = 1.0f - dist;
 				}
 
-				gFenceVertexArrays[buffNum].fenceColors[f][j].a = gFenceVertexArrays[buffNum].fenceColors[f][j+1].a = alpha;
+				if (colors[j].a != alpha || colors[j+1].a != alpha)
+				{
+					colors[j].a = colors[j+1].a = alpha;
+					colorsChanged = true;
+				}
 			}
+
+			if (!colorsChanged)
+				continue;
 
 			OGL_SetVertexArrayRangeDirty(gFenceObj->VertexArrayMode);				// we've updated the VAR
 

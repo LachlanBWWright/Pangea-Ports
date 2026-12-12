@@ -100,16 +100,6 @@ if(NOT EMSCRIPTEN)
 		endif()
 		message("Building SDL3 from source: " ${SDL3_DIR})
 		add_subdirectory("${SDL3_DIR}" EXCLUDE_FROM_ALL)
-		# SDL3 writes SDL3Config.cmake into its binary directory during configure.
-		# Update SDL3_DIR so that subsequent find_package(SDL3) calls in
-		# subdirectories (e.g. Pomme) can locate those generated config files.
-		file(RELATIVE_PATH _sdl3_relpath "${CMAKE_SOURCE_DIR}" "${SDL3_DIR}")
-		set(SDL3_DIR "${CMAKE_BINARY_DIR}/${_sdl3_relpath}" CACHE PATH "" FORCE)
-		# Android toolchain sets CMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ONLY. set(CACHE FORCE)
-		# does NOT update the local variable, so use the explicit binary path here
-		# so that Pomme's find_package(SDL3) can locate SDL3Config.cmake.
-		list(APPEND CMAKE_FIND_ROOT_PATH "${CMAKE_BINARY_DIR}/${_sdl3_relpath}")
-		unset(_sdl3_relpath)
 	endif()
 else()
 	# Emscripten: build SDL3 from source (required for Emscripten port)
@@ -119,11 +109,6 @@ else()
 	message("Emscripten: Building SDL3 from source: " ${SDL3_DIR})
 	set(_SDL3_BIN_DIR "${CMAKE_BINARY_DIR}/extern/SDL")
 	add_subdirectory("${SDL3_DIR}" "${_SDL3_BIN_DIR}" EXCLUDE_FROM_ALL)
-	# Emscripten sets CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY (sysroot-only search),
-	# so we must add our SDL3 build tree to CMAKE_FIND_ROOT_PATH so that
-	# Pomme's find_package(SDL3) can locate SDL3Config.cmake.
-	list(APPEND CMAKE_FIND_ROOT_PATH "${_SDL3_BIN_DIR}")
-	set(SDL3_DIR "${_SDL3_BIN_DIR}" CACHE PATH "" FORCE)
 endif()
 
 #------------------------------------------------------------------------------
@@ -137,6 +122,7 @@ if(EMSCRIPTEN)
 	add_link_options(-fexceptions -sDISABLE_EXCEPTION_CATCHING=0)
 endif()
 
+list(PREPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/../../shared/cmake")
 add_subdirectory(extern/Pomme)
 
 if(PANGEA_ENABLE_SCRIPTING)
@@ -166,7 +152,8 @@ list(APPEND GAME_SOURCES
 	${CMAKE_SOURCE_DIR}/../../shared/render/RenderPolicy.c
 	${CMAKE_SOURCE_DIR}/../../shared/render/RenderPolicy.h
 	${CMAKE_SOURCE_DIR}/../../shared/render/RenderGeometry.c
-	${CMAKE_SOURCE_DIR}/../../shared/render/RenderGeometry.h)
+	${CMAKE_SOURCE_DIR}/../../shared/render/RenderGeometry.h
+	${CMAKE_SOURCE_DIR}/../../shared/render/modern_gl.c)
 
 # Make source groups match file tree
 source_group(TREE ${GAME_SRCDIR} PREFIX "" FILES ${GAME_LOCAL_SOURCES})
@@ -192,6 +179,7 @@ endif()
 target_include_directories(${GAME_TARGET} PRIVATE ${GAME_SRCDIR}/Headers)
 target_include_directories(${GAME_TARGET} PRIVATE ${CMAKE_SOURCE_DIR}/../../shared/metadata)
 target_include_directories(${GAME_TARGET} PRIVATE ${CMAKE_SOURCE_DIR}/../../shared/render)
+target_include_directories(${GAME_TARGET} PRIVATE ${CMAKE_SOURCE_DIR}/../../shared/android)
 if(PANGEA_ENABLE_SCRIPTING)
 	target_include_directories(${GAME_TARGET} PRIVATE
 		${GAME_SRCDIR}/Scripting
@@ -437,11 +425,6 @@ if(EMSCRIPTEN)
 		# control back to the browser event loop.
 		-sASYNCIFY=1
 		-sASYNCIFY_STACK_SIZE=65536
-
-		# Full OpenGL ES 2.0 emulation via our custom compat layer (modern_gl.c,
-		# vertex_array_compat.c, state_compat.c) instead of LEGACY_GL_EMULATION.
-		# LEGACY_GL_EMULATION crashes in Emscripten 3.x headless (TypeError reading '1').
-		-sFULL_ES2=1
 
 		# Memory configuration
 		-sINITIAL_MEMORY=134217728		# 128 MB initial heap

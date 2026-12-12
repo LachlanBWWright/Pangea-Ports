@@ -291,6 +291,8 @@ static PangeaScriptStatus set_player_velocity(int playerNum, const PangeaScriptV
 
 static PangeaScriptStatus spawn_native(const char* id, float x, float y, float z, const int params[4], PangeaScriptObjectHandle* outHandle)
 {
+	if (strcmp(id, "unavailable") == 0)
+		return PANGEA_SCRIPT_INCOMPATIBLE_ITEM;
 	assert(strcmp(id, "6") == 0);
 	assert(x == 10 && y == 20 && z == 30 && params[0] == 2);
 	gNativeSpawns++;
@@ -964,6 +966,28 @@ static void test_public_host_failure_recovery(void)
 	assert(!PangeaScript_GetStatusScriptsDisabled());
 	assert(PangeaScript_GetStatusLastError()[0] == '\0');
 	assert(PangeaScript_CallFrameHook(&frame) == PANGEA_SCRIPT_OK);
+	assert(remove(path) == 0);
+}
+
+static void test_handled_native_spawn_rejection(void)
+{
+	const char* path = "Data/Scripts/dist/native-rejection-test.lua";
+	write_script(path,
+		"return { onFrame = function()"
+		" for _ = 1, 6 do"
+		"  local result = pangea.spawn.nativeResult('unavailable', {x=1, y=2, z=3})"
+		"  assert(not result.ok and result.reason == 'incompatible-item' and not result.primary)"
+		"  assert(result.message:find('unavailable', 1, true))"
+		" end"
+		" end }");
+	assert(PangeaScript_SetStartupScript(path) == PANGEA_SCRIPT_OK);
+	PangeaScript_ClearLastError();
+	int errorsBefore = PangeaScript_GetStatusErrorCount();
+	PangeaScriptFrameContext frame = {0};
+	assert(PangeaScript_CallFrameHook(&frame) == PANGEA_SCRIPT_OK);
+	assert(PangeaScript_GetStatusErrorCount() == errorsBefore);
+	assert(PangeaScript_GetStatusLastError()[0] == '\0');
+	assert(!PangeaScript_GetStatusScriptsDisabled());
 	assert(remove(path) == 0);
 }
 
@@ -1931,6 +1955,25 @@ static void test_transactional_level_config_load(void)
 	write_script(path, "{\"version\":1,\"levels\":{\"1\":{\"script\":\"../outside.lua\"}}}");
 	assert(PangeaScript_LoadLevelConfig(1) == PANGEA_SCRIPT_CONFIG_ERROR);
 	assert(PangeaScript_ObjectExists(handle));
+
+	const char* customTags[] = {"customObject"};
+	PangeaScriptVector3 customPosition = {4, 5, 6};
+	PangeaScriptObjectRegistration customRegistration = {
+		.nativeObject = &customPosition,
+		.ops = &kTestSpawnObjectOps,
+		.objectType = "transactional-custom-object",
+		.tags = customTags,
+		.tagCount = 1,
+		.capabilityLevel = PANGEA_SCRIPT_CAPABILITY_FULL,
+	};
+	PangeaScriptObjectHandle customHandle;
+	assert(PangeaScript_RegisterObject(&customRegistration, &customHandle) == PANGEA_SCRIPT_OK);
+	assert(PangeaScript_SetObjectActive(customHandle, false));
+
+	write_script(path, "{\"version\":1,\"levels\":{\"1\":{}}}");
+	assert(PangeaScript_LoadLevelConfig(1) == PANGEA_SCRIPT_OK);
+	assert(PangeaScript_ObjectExists(handle));
+	assert(!PangeaScript_ObjectExists(customHandle));
 	assert(PangeaScript_UnregisterObject(handle));
 	assert(remove(path) == 0);
 }
@@ -2240,6 +2283,7 @@ int main(void)
 	test_lifecycle_name("MightyMike", "onAreaStart");
 	test_shutdown_lifecycle();
 	test_public_host_failure_recovery();
+	test_handled_native_spawn_rejection();
 	test_public_network_gate();
 	test_public_object_lifecycle();
 	test_atomic_checkpoint_failure();

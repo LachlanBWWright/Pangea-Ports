@@ -221,6 +221,10 @@ TQ3ColorRGB		c2 = { 1, .9, .6 };
 	InitMyInventory();	
 	InitInfobar();
 
+#ifdef PANGEA_ENABLE_SCRIPTING
+	NanosaurScript_OnLevelLoad(gStartLevelNum);
+#endif
+
 		
 		/* INIT THE PLAYER */
 			
@@ -279,9 +283,6 @@ FSSpec	spec;
 	NanosaurScript_LoadLevelConfig(gStartLevelNum);
 #endif
 	InitLevel();
-#ifdef PANGEA_ENABLE_SCRIPTING
-	NanosaurScript_OnLevelLoad(gStartLevelNum);
-#endif
 
 	gGameOverFlag = false;
 	gIsInGame = true;
@@ -460,29 +461,28 @@ unsigned long	someLong;
 	LoadSoundBank();								// load sound bank for entire game
 
 #ifdef __EMSCRIPTEN__
-		// In WebAssembly mode: skip menus, go straight to gameplay.
-		// emscripten_set_main_loop_arg (simulate_infinite_loop=1) will not return.
+	if (gSkipToLevel)
+	{
 #ifdef PANGEA_ENABLE_SCRIPTING
-	NanosaurScript_LoadLevelConfig(gStartLevelNum);
+		NanosaurScript_LoadLevelConfig(gStartLevelNum);
 #endif
-	InitLevel();
+		InitLevel();
+		sEmscriptenKillDelay = KILL_DELAY;
+		gScriptFrameNum = 0;
+		MakeFadeEvent(true);
+		QD3D_CalcFramesPerSecond();
 #ifdef PANGEA_ENABLE_SCRIPTING
-	NanosaurScript_OnLevelLoad(gStartLevelNum);
+		NanosaurScript_OnLevelStart(gStartLevelNum);
 #endif
-	sEmscriptenKillDelay = KILL_DELAY;
-	gScriptFrameNum = 0;
-	MakeFadeEvent(true);
-	QD3D_CalcFramesPerSecond();
-#ifdef PANGEA_ENABLE_SCRIPTING
-	NanosaurScript_OnLevelStart(gStartLevelNum);
-#endif
-	emscripten_set_main_loop_arg(EmscriptenGameFrameSafe, NULL, 0, 1);
+		emscripten_set_main_loop_arg(EmscriptenGameFrameSafe, NULL, 0, 1);
+	}
 #else
 	if (gSkipToLevel)
 	{
 		while(true)
 			PlayLevel();
 	}
+#endif
 
 	while(true)
 	{
@@ -491,7 +491,6 @@ unsigned long	someLong;
 		DoMainMenu();
 		PlayLevel();
 	}
-#endif
 }
 
 #ifdef __EMSCRIPTEN__
@@ -581,9 +580,6 @@ void EmscriptenGameFrameImpl(void* arg)
 		NanosaurScript_LoadLevelConfig(gStartLevelNum);
 #endif
 		InitLevel();
-#ifdef PANGEA_ENABLE_SCRIPTING
-		NanosaurScript_OnLevelLoad(gStartLevelNum);
-#endif
 		MakeFadeEvent(true);
 		QD3D_CalcFramesPerSecond();
 		gScriptFrameNum = 0;

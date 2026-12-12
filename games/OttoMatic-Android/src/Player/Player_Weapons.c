@@ -1134,6 +1134,7 @@ int OttoScript_ProbeDartWeaponJS(void)
 {
 	ObjNode *target = NULL;
 	ObjNode *weapon;
+	WeaponInventoryType savedInventory[MAX_INVENTORY_SLOTS];
 	OGLPoint3D where;
 	float damage;
 	Boolean destroyTarget = false;
@@ -1147,21 +1148,26 @@ int OttoScript_ProbeDartWeaponJS(void)
 	}
 	if (!target || !gPlayerInfo.objNode) return 0;
 	where = target->Coord;
+	const float savedRotation = gPlayerInfo.objNode->Rot.y;
 	gPlayerInfo.objNode->Rot.y = atan2f(-where.x + gPlayerInfo.coord.x, -where.z + gPlayerInfo.coord.z);
+	memcpy(savedInventory, gPlayerInfo.weaponInventory, sizeof savedInventory);
+	IncWeaponQuantity(WEAPON_TYPE_DART, 2);
 	ThrowDart(gPlayerInfo.objNode);
+	memcpy(gPlayerInfo.weaponInventory, savedInventory, sizeof savedInventory);
+	gPlayerInfo.objNode->Rot.y = savedRotation;
 	weapon = FindScriptWeapon(WEAPON_TYPE_DART);
 	if (!weapon) return 0;
 	damage = weapon->Damage;
-	if (!OttoScript_OnWeaponHit(weapon, target, damage, &damage, &destroyTarget))
-		return 0;
+	(void) OttoScript_OnWeaponHit(weapon, target, damage, &damage, &destroyTarget);
 	if (weapon->CType != INVALID_NODE_FLAG)
 		DeleteObject(weapon);
-	return 1;
+	return OttoScript_GetLastWeaponHitScoreDelta() >= 0;
 }
 
 int OttoScript_ProbeSuperNovaWeaponJS(void)
 {
 	ObjNode *target = NULL;
+	WeaponInventoryType savedInventory[MAX_INVENTORY_SLOTS];
 	OGLPoint3D originalCoord;
 	OGLPoint3D probeCoord;
 	Boolean dischargeAborted;
@@ -1180,9 +1186,12 @@ int OttoScript_ProbeSuperNovaWeaponJS(void)
 	probeCoord.x += 100.0f;
 	target->Coord = probeCoord;
 	UpdateObjectTransforms(target);
-	gPlayerInfo.superNovaCharge = 1.0f;
+	memcpy(savedInventory, gPlayerInfo.weaponInventory, sizeof savedInventory);
+	IncWeaponQuantity(WEAPON_TYPE_SUPERNOVA, 2);
 	StartSuperNovaCharge(gPlayerInfo.objNode);
+	gPlayerInfo.superNovaCharge = 1.0f;
 	dischargeAborted = DischargeSuperNova();
+	memcpy(gPlayerInfo.weaponInventory, savedInventory, sizeof savedInventory);
 	if (target->CType != INVALID_NODE_FLAG)
 	{
 		target->Coord = originalCoord;

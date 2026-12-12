@@ -4,6 +4,7 @@
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
+#include "AndroidGameData.h"
 
 #include "Pomme.h"
 #include "PommeFiles.h"
@@ -61,7 +62,7 @@ tryAgain:
 			break;
 
 		case 2:
-			dataPath = "Data";
+			dataPath = PangeaBundledDataPath();
 			break;
 
 		default:
@@ -163,6 +164,7 @@ static void Boot(int argc, char** argv)
 #endif
 
 	// Start our "machine"
+		PangeaConfigureAndroid();
 	Pomme::Init();
 
 	// Initialize SDL video subsystem

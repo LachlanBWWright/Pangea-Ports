@@ -4,6 +4,7 @@
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
+#include "AndroidGameData.h"
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
@@ -214,7 +215,7 @@ tryAgain:
 			break;
 
 		case 2:
-			dataPath = "Data";
+			dataPath = PangeaBundledDataPath();
 			break;
 
 		default:
@@ -280,6 +281,7 @@ static void Boot(int argc, char** argv)
 
 	// Start our "machine"
 	SDL_Log("Boot: Pomme::Init...");
+		PangeaConfigureAndroid();
 	Pomme::Init();
 
 	// Find path to game data folder
@@ -307,12 +309,15 @@ retryVideo:
 	// WebAssembly: use OpenGL ES 2 (maps to WebGL 1)
 	SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
 #elif defined(__ANDROID__)
-	// Android: use OpenGL ES 2
 	SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
 #else
 	SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_COMPATIBILITY);
 #endif
+#ifdef __ANDROID__
+	SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+#else
 	SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
+#endif
 	SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
 
 	gCurrentAntialiasingLevel = gGamePrefs.antialiasingLevel;

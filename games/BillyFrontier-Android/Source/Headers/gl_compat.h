@@ -48,8 +48,6 @@
 // Functions that don't exist in WebGL/GLES2 — no-op
 #define glPolygonMode(face, mode) ((void)0)
 
-// Note: glHint IS a valid GLES2 function but only for GL_GENERATE_MIPMAP_HINT.
-// GL_FOG_HINT calls are guarded with #ifndef __EMSCRIPTEN__ in the source code
 // instead of a macro, to avoid conflicting with the GLES2/gl2.h declaration.
 
 #else

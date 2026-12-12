@@ -271,6 +271,7 @@ extern	short					gDialogSoundChannel;
 extern	short					gPrefsFolderVRefNum;
 extern	uint32_t				gAutoFadeStatusBits;
 extern	uint32_t				gGameFrameNum;
+extern	float					gGameLevelTimer;
 extern	uint32_t				gGlobalMaterialFlags;
 extern	uint32_t				gLoadedScore;
 extern	uint32_t				gScore;

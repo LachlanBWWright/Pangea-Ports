@@ -23,8 +23,6 @@ static void ReadDataFromSkeletonFile(SkeletonDefType *skeleton, FSSpec *bg3dSpec
 static void ReadDataFromPlayfieldFile(FSSpec *specPtr);
 static void LoadTerrainSuperTileTextures(short fRefNum);
 static void ReadLevelMetadata(void);
-static Boolean IsValidLevelMetadataJSON(const char *json);
-static Boolean HasMetadataValue(const char *json, const char *key, const char *value, Boolean quoted);
 
 static char *gLevelMetadataJSON = nil;
 
@@ -62,71 +60,6 @@ Boolean GetLevelMetadataFloat(const char *key, float *value)
 	return PangeaLevelMetadataJSONGetFloat(
 		gLevelMetadataJSON, SDL_strlen(gLevelMetadataJSON), key, value) != 0;
 #endif
-}
-
-static Boolean IsValidLevelMetadataJSON(const char *json)
-{
-	int braceDepth = 0;
-	int bracketDepth = 0;
-	Boolean inString = false;
-	Boolean escaped = false;
-	const unsigned char *cursor = (const unsigned char *)json;
-	const unsigned char *lastSignificant = nil;
-
-	if (!json || *json != '{') return false;
-	while (*cursor)
-	{
-		if (inString)
-		{
-			if (escaped) escaped = false;
-			else if (*cursor == '\\') escaped = true;
-			else if (*cursor == '"') inString = false;
-			else if (*cursor < 0x20) return false;
-		}
-		else
-		{
-			switch (*cursor)
-			{
-				case '"': inString = true; break;
-				case '{': braceDepth++; break;
-				case '}': if (--braceDepth < 0) return false; break;
-				case '[': bracketDepth++; break;
-				case ']': if (--bracketDepth < 0) return false; break;
-				default: break;
-			}
-		}
-		if (*cursor > 0x20) lastSignificant = cursor;
-		cursor++;
-	}
-	return !inString && !escaped && braceDepth == 0 && bracketDepth == 0 && lastSignificant && *lastSignificant == '}';
-}
-
-static Boolean HasMetadataValue(const char *json, const char *key, const char *value, Boolean quoted)
-{
-	char needle[96];
-	const char *cursor;
-	const char *valueStart;
-	size_t valueLength = strlen(value);
-
-	SDL_snprintf(needle, sizeof(needle), "\"%s\"", key);
-	cursor = strstr(json, needle);
-	if (!cursor) return false;
-	cursor += strlen(needle);
-	while (*cursor == ' ' || *cursor == '\t' || *cursor == '\r' || *cursor == '\n') cursor++;
-	if (*cursor != ':') return false;
-	cursor++;
-	while (*cursor == ' ' || *cursor == '\t' || *cursor == '\r' || *cursor == '\n') cursor++;
-	if (quoted)
-	{
-		if (*cursor != '\"') return false;
-		cursor++;
-	}
-	valueStart = cursor;
-	if (SDL_strncmp(valueStart, value, valueLength)) return false;
-	if (quoted) return valueStart[valueLength] == '\"';
-	return valueStart[valueLength] == ',' || valueStart[valueLength] == '}' ||
-		valueStart[valueLength] == ' ' || valueStart[valueLength] == '\t' ||
-		valueStart[valueLength] == '\r' || valueStart[valueLength] == '\n';
 }
 
 Boolean GetLevelMetadataBool(const char *key, Boolean fallback)
@@ -211,9 +144,7 @@ static void ReadLevelMetadata(void)
 		return;
 	}
 	SDL_memcpy(json, *hand, (size_t)size);
-	if (!IsValidLevelMetadataJSON(json) || !PangeaLevelMetadataJSONIsValid(json, (size_t)size, "cromag") || !HasMetadataValue(json, "schemaVersion", "1", false) ||
-		!HasMetadataValue(json, "game", "cromag", true) || !HasMetadataValue(json, "identity", "", true) ||
-		!HasMetadataValue(json, "properties", "{", false))
+	if (!PangeaLevelMetadataJSONIsValid(json, (size_t)size, "cromag"))
 		SafeDisposePtr(json);
 	else
 		gLevelMetadataJSON = json;

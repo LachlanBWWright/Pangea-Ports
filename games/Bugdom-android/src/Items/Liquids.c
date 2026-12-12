@@ -22,6 +22,24 @@
 
 static void DrawWaterPatch(ObjNode *theNode);
 static void DrawWaterPatchTesselated(ObjNode *theNode);
+
+static void BuildLiquidGridIndices(TQ3TriMeshData* mesh, int width, int depth)
+{
+	const int rowSize = width + 1;
+	int triangle = 0;
+	for (int row = 0; row < depth; row++)
+	{
+		for (int column = 0; column < width; column++)
+		{
+			const int firstPoint = row * rowSize + column;
+			mesh->triangles[triangle++] = (TQ3TriMeshTriangleData)
+				{{firstPoint, firstPoint + rowSize, firstPoint + rowSize + 1}};
+			mesh->triangles[triangle++] = (TQ3TriMeshTriangleData)
+				{{firstPoint, firstPoint + rowSize + 1, firstPoint + 1}};
+		}
+	}
+	mesh->numTriangles = triangle;
+}
 static void UpdateWaterTextureAnimation(void);
 static void UpdateHoneyTextureAnimation(void);
 static void UpdateSlimeTextureAnimation(void);
@@ -194,7 +212,7 @@ void DisposeLiquids(void)
 	{
 		if (gLiquidMeshPtrs[i] != nil)
 		{
-			Q3TriMeshData_Dispose(gLiquidMeshPtrs[i]);
+			Render_DisposeMesh(gLiquidMeshPtrs[i]);
 			gLiquidMeshPtrs[i] = nil;
 		}
 
@@ -428,6 +446,20 @@ static const float	yTable2[] = {-540,-540,-540,-540,-370,-540,-540,-540};
 	tmd->texturingMode = kQ3TexturingModeAlphaBlend;
 	tmd->glTextureName = gLiquidShaders[LIQUID_WATER];
 
+	if (tesselateFlag)
+	{
+		BuildLiquidGridIndices(tmd, width / 2, depth / 2);
+	}
+	else
+	{
+		tmd->numTriangles = 4;
+		tmd->triangles[0] = (TQ3TriMeshTriangleData){{0, 1, 2}};
+		tmd->triangles[1] = (TQ3TriMeshTriangleData){{0, 2, 3}};
+		tmd->triangles[2] = (TQ3TriMeshTriangleData){{4, 5, 6}};
+		tmd->triangles[3] = (TQ3TriMeshTriangleData){{4, 6, 7}};
+	}
+	Render_InvalidateMeshCacheForMesh(tmd);
+
 	return(true);													// item was added
 }
 
@@ -497,7 +529,6 @@ TQ3Point3D		*p;
 			/* SETUP ENVIRONMENT */
 
 	tmd->numPoints = 8;
-	tmd->numTriangles = 4;
 
 
 			/* CALC BOUNDS OF WATER */
@@ -521,23 +552,14 @@ TQ3Point3D		*p;
 			/* BUILD GEOMETRY */
 			/******************/
 
-	tmd->triangles[0].pointIndices[0] = 0;
-	tmd->triangles[0].pointIndices[1] = 1;
-	tmd->triangles[0].pointIndices[2] = 2;
-	tmd->triangles[1].pointIndices[0] = 0;
-	tmd->triangles[1].pointIndices[1] = 2;
-	tmd->triangles[1].pointIndices[2] = 3;
-
-	tmd->triangles[2].pointIndices[0] = 4;
-	tmd->triangles[2].pointIndices[1] = 5;
-	tmd->triangles[2].pointIndices[2] = 6;
-	tmd->triangles[3].pointIndices[0] = 4;
-	tmd->triangles[3].pointIndices[1] = 6;
-	tmd->triangles[3].pointIndices[2] = 7;
-
 			/* MAKE POINTS ARRAY */
 
 	p = tmd->points;
+	if (p[0].x != left || p[0].y != y || p[0].z != back
+		|| p[2].x != right || p[2].z != front)
+	{
+		Render_InvalidateMeshCachePtr(p);
+	}
 	p[0].x = left;
 	p[0].y = y;
 	p[0].z = back;
@@ -623,7 +645,6 @@ float			x,y,z,left,back, right, front;
 float			u,v;
 TQ3Point3D		*p;
 int				width2,depth2,w,h,i;
-TQ3TriMeshTriangleData	*t;
 
 
 			/*********************/
@@ -714,36 +735,8 @@ TQ3TriMeshTriangleData	*t;
 	tmd->bBox.isEmpty = false;
 
 
-		/**************************/
-		/* MAKE TRIANGLE INDECIES */
-		/**************************/
-
-	t = tmd->triangles;								// get ptr to triangle array
-	i = 0;
-	for (h = 0; h < depth2; h++)
-	{
-		for (w = 0; w < width2; w++)
-		{
-			int rw = width2+1;
-
-				/* TRIANGLE A */
-
-			t[i].pointIndices[0] = (h * rw) + w;			// far left
-			t[i].pointIndices[1] = ((h+1) * rw) + w;		// near left
-			t[i].pointIndices[2] = ((h+1) * rw) + w + 1;	// near right
-			i++;
-
-				/* TRIANGLE B */
-
-			t[i].pointIndices[0] = (h * rw) + w;			// far left
-			t[i].pointIndices[1] = ((h+1) * rw) + w + 1; 	// near right
-			t[i].pointIndices[2] = (h * rw) + w + 1;		// far right
-			i++;
-		}
-	}
-	tmd->numTriangles = i;						// set # triangles in geometry
-
-	Render_InvalidateMeshCacheForMesh(tmd);
+	Render_InvalidateMeshCachePtr(tmd->points);
+	Render_InvalidateMeshCachePtr(tmd->vertexUVs);
 
 			/*************/
 			/* SUBMIT IT */
@@ -921,6 +914,8 @@ float				width,depth;
 	tmd->diffuseColor.a = 1.0f;
 	tmd->texturingMode = kQ3TexturingModeOpaque;
 	tmd->glTextureName = gLiquidShaders[kind];
+	BuildLiquidGridIndices(tmd, width, depth);
+	Render_InvalidateMeshCacheForMesh(tmd);
 
 
 	return(true);													// item was added
@@ -937,7 +932,6 @@ float			x,y,z,left,back, right, front;
 float			u,v;
 TQ3Point3D		*p;
 int				width2,depth2,w,h,i;
-TQ3TriMeshTriangleData	*t;
 
 
 			/*********************/
@@ -1024,36 +1018,8 @@ TQ3TriMeshTriangleData	*t;
 	tmd->bBox.isEmpty = false;
 
 
-		/**************************/
-		/* MAKE TRIANGLE INDECIES */
-		/**************************/
-
-	t = tmd->triangles;								// get ptr to triangle array
-	i = 0;
-	for (h = 0; h < depth2; h++)
-	{
-		for (w = 0; w < width2; w++)
-		{
-			int rw = width2+1;
-			
-				/* TRIANGLE A */
-				
-			t[i].pointIndices[0] = (h * rw) + w;			// far left
-			t[i].pointIndices[1] = ((h+1) * rw) + w;		// near left
-			t[i].pointIndices[2] = ((h+1) * rw) + w + 1;	// near right
-			i++;
-
-				/* TRIANGLE B */
-
-			t[i].pointIndices[0] = (h * rw) + w;			// far left
-			t[i].pointIndices[1] = ((h+1) * rw) + w + 1; 	// near right
-			t[i].pointIndices[2] = (h * rw) + w + 1;		// far right
-			i++;		
-		}
-	}
-	tmd->numTriangles = i;						// set # triangles in geometry
-
-	Render_InvalidateMeshCacheForMesh(tmd);
+	Render_InvalidateMeshCachePtr(tmd->points);
+	Render_InvalidateMeshCachePtr(tmd->vertexUVs);
 
 			/*************/
 			/* SUBMIT IT */

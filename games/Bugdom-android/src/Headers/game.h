@@ -50,7 +50,6 @@ extern int gActiveItemModelGroup;
 #include "items.h"
 #include "highscores.h"
 #include "qd3d_geometry.h"
-#include "environmentmap.h"
 #include "infobar.h"
 #include "effects.h"
 #include "miscscreens.h"
@@ -134,7 +133,6 @@ extern	TQ3Matrix4x4				gCameraWorldToFrustumMatrix;
 extern	TQ3Matrix4x4				gCameraWorldToViewMatrix;
 extern	TQ3Matrix4x4				gWindowToFrustum;
 extern	TQ3Matrix4x4				gWindowToFrustumCorrectAspect;
-extern	TQ3Param2D					gEnvMapUVs[];
 extern	TQ3Point3D					gCoord;
 extern	TQ3Point3D					gMostRecentCheckPointCoord;
 extern	TQ3Point3D					gMyCoord;

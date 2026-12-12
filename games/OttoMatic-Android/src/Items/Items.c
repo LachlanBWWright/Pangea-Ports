@@ -397,6 +397,11 @@ Boolean AddBasicPlant(TerrainItemEntryType *itemPtr, long  x, long z)
 ObjNode	*newObj;
 int		type = itemPtr->parm[0];
 uint32_t flags = gAutoFadeStatusBits;
+static const short modelLevels[] =
+{
+	LEVEL_NUM_FARM, LEVEL_NUM_JUNGLE, LEVEL_NUM_JUNGLE, LEVEL_NUM_JUNGLE,
+	LEVEL_NUM_CLOUD, LEVEL_NUM_CLOUD, LEVEL_NUM_CLOUD, LEVEL_NUM_FIREICE, LEVEL_NUM_FIREICE,
+};
 
 	switch(type)
 	{
@@ -450,10 +455,10 @@ uint32_t flags = gAutoFadeStatusBits;
 				break;
 
 		default:
-				DoFatalAlert("AddBasicPlant: bad type");
+				return false;
 	}
 
-	gNewObjectDefinition.group 		= MODEL_GROUP_LEVELSPECIFIC;
+	gNewObjectDefinition.group 		= GetOttoLevelModelGroup(modelLevels[type]);
 	gNewObjectDefinition.coord.x 	= x;
 	gNewObjectDefinition.coord.z 	= z;
 	gNewObjectDefinition.coord.y 	= GetMinTerrainY(x, z, gNewObjectDefinition.group, gNewObjectDefinition.type, 1.0);		// pass bogus scale of .x since we don't want true bbox of object just some small inner area
@@ -665,8 +670,16 @@ static const short types[] =
 
 	BRAINBOSS_ObjType_FencePost,
 };
+static const short modelLevels[] =
+{
+	LEVEL_NUM_FARM, LEVEL_NUM_FARM, LEVEL_NUM_JUNGLE, LEVEL_NUM_APOCALYPSE,
+	LEVEL_NUM_CLOUD, LEVEL_NUM_FIREICE, LEVEL_NUM_FIREICE, LEVEL_NUM_BRAINBOSS,
+};
 
-	gNewObjectDefinition.group 		= MODEL_GROUP_LEVELSPECIFIC;
+	if (type >= (int)(sizeof(types) / sizeof(types[0])))
+		return false;
+
+	gNewObjectDefinition.group 		= GetOttoLevelModelGroup(modelLevels[type]);
 	gNewObjectDefinition.type 		= types[type];
 	gNewObjectDefinition.coord.x 	= x;
 	gNewObjectDefinition.coord.z 	= z;

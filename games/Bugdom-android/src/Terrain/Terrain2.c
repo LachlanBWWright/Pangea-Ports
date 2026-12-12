@@ -124,12 +124,14 @@ int GetBugdomItemModelGroup(int itemType)
 	(void) itemType;
 	return MODEL_GROUP_LEVELSPECIFIC;
 #else
+	if (itemType == 4 || itemType == 6 || itemType == 28 || itemType == 33)
+		return GetBugdomCurrentModelGroup();
 	int level = 0;
-	if (itemType >= 16 && itemType <= 25) level = 1;
-	if (itemType == 3 || itemType == 18 || (itemType >= 36 && itemType <= 44)) level = 2;
-	if ((itemType >= 26 && itemType <= 34) || (itemType >= 46 && itemType <= 49)) level = 3;
-	if (itemType >= 50 && itemType <= 58) level = 4;
-	if (itemType >= 59 && itemType <= 63) level = 5;
+	if (itemType == 16 || (itemType >= 19 && itemType <= 25) || itemType == 34) level = 1;
+	if (itemType == 3 || itemType == 17 || itemType == 18 || (itemType >= 36 && itemType <= 43) || itemType == 61) level = 2;
+	if ((itemType >= 26 && itemType <= 31) || (itemType >= 45 && itemType <= 49) || itemType == 62) level = 3;
+	if (itemType >= 50 && itemType <= 56) level = 4;
+	if (itemType == 44 || (itemType >= 57 && itemType <= 59) || itemType == 63) level = 5;
 	return MODEL_GROUP_LEVEL_BANK_BASE + level * 2;
 #endif
 }
@@ -331,6 +333,7 @@ long			realX,realZ;
 				#if PANGEA_SAFE_ITEM_LOADING
 				if (type < 0 || type > MAX_ITEM_NUM)
 					continue;
+				int previousModelGroup = gActiveItemModelGroup;
 				gActiveItemModelGroup = GetBugdomItemModelGroup((int)type);
 				#endif
 				if (type > MAX_ITEM_NUM)							// error check!
@@ -340,7 +343,7 @@ long			realX,realZ;
 
 				flag = gTerrainItemAddRoutines[type](itemPtr,realX, realZ); // call item's ADD routine
 				#if PANGEA_SAFE_ITEM_LOADING
-				gActiveItemModelGroup = GetBugdomCurrentModelGroup();
+				gActiveItemModelGroup = previousModelGroup;
 				#endif
 				if (flag)
 					itemPtr->flags |= ITEM_FLAGS_INUSE;				// set in-use flag

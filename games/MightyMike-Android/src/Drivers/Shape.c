@@ -41,6 +41,27 @@ static int32_t ReadShapeTableI32(const uint8_t* data)
 		((uint32_t)data[2] << 8) | data[3]);
 }
 
+static int32_t ReadUnpackedShapeOffset(const void* data)
+{
+	int32_t offset;
+	SDL_memcpy(&offset, data, sizeof(offset));
+	return offset;
+}
+
+static int32_t UnpackShapeI32(void* data)
+{
+	int32_t value = ReadShapeTableI32(data);
+	SDL_memcpy(data, &value, sizeof(value));
+	return value;
+}
+
+static int16_t UnpackShapeI16(void* data)
+{
+	uint16_t value = ReadShapeTableU16(data);
+	SDL_memcpy(data, &value, sizeof(value));
+	return (int16_t)value;
+}
+
 static bool IsShapeTableHeaderValid(Handle shapeTable)
 {
 	const uint8_t* data = (const uint8_t*)*shapeTable;
@@ -152,7 +173,7 @@ int32_t	offset;
 
 						/* INIT PTR TO ANIM_LIST */
 
-	offset = *(int32_t*) (tempPtr+SHAPE_HEADER_ANIM_LIST);	// get offset to ANIM_LIST
+	offset = ReadUnpackedShapeOffset(tempPtr + SHAPE_HEADER_ANIM_LIST);
 
 	newSpritePtr->AnimsList = tempPtr+offset+2;				// set ptr to ANIM_LIST
 															// but skip 1st word: #anims!!!!
@@ -331,46 +352,45 @@ void LoadShapeTable(const char* fileName, long groupNum)
 	// This is called whenever a shape table is moved in memory or loaded
 	//
 
-	int32_t offsetToShapeList = UnpackI32BEInPlace(shapeTablePtr + SF_HEADER__SHAPE_LIST);		// get ptr to offset to SHAPE_LIST
+	int32_t offsetToShapeList = UnpackShapeI32(shapeTablePtr + SF_HEADER__SHAPE_LIST);
 
 	Ptr shapeList = shapeTablePtr + offsetToShapeList;				// get ptr to SHAPE_LIST
 
-	gNumShapesInFile[groupNum] = UnpackI16BEInPlace(shapeList);		// get # shapes in the file
+	gNumShapesInFile[groupNum] = UnpackShapeI16(shapeList);
 	shapeList += 2;
 
-	int32_t* offsetsToShapeHeaders = (int32_t*) shapeList;			// get offset to SHAPE_HEADER_n
-	UnpackIntsBE(4, gNumShapesInFile[groupNum], offsetsToShapeHeaders);
-
+	Ptr offsetsToShapeHeaders = shapeList;
 	for (int i = 0; i < gNumShapesInFile[groupNum]; i++)
 	{
-		Ptr shapeBase = shapeTablePtr + offsetsToShapeHeaders[i];
+		Ptr shapeBase = shapeTablePtr + UnpackShapeI32(offsetsToShapeHeaders + i * sizeof(int32_t));
 
 		gSHAPE_HEADER_Ptrs[groupNum][i] = shapeBase;	// save ptr to SHAPE_HEADER
 
-		int32_t offsetToFrameList	= UnpackI32BEInPlace(shapeBase + 2);
-		int16_t numFrames			= UnpackI16BEInPlace(shapeBase + offsetToFrameList);
-		int32_t* offsetsToFrameData	= (int32_t*) (shapeBase + offsetToFrameList + 2);
-		UnpackIntsBE(4, numFrames, offsetsToFrameData);
+		int32_t offsetToFrameList	= UnpackShapeI32(shapeBase + 2);
+		int16_t numFrames			= UnpackShapeI16(shapeBase + offsetToFrameList);
+		Ptr offsetsToFrameData		= shapeBase + offsetToFrameList + 2;
 
 		for (int f = 0; f < numFrames; f++)
 		{
-			Ptr frameBase = shapeBase + offsetsToFrameData[f];
-
-			UnpackStructs(">hhhhll", 16, 1, frameBase);	// See struct FrameHeader
+			Ptr frameBase = shapeBase + UnpackShapeI32(offsetsToFrameData + f * sizeof(int32_t));
+			for (int field = 0; field < 4; field++)
+				UnpackShapeI16(frameBase + field * sizeof(int16_t));
+			UnpackShapeI32(frameBase + offsetof(FrameHeader, pixelOffset));
+			UnpackShapeI32(frameBase + offsetof(FrameHeader, maskOffset));
 		}
 
-		int32_t offsetToAnimList	= UnpackI32BEInPlace(shapeBase + 6);  // base+SHAPE_HEADER_ANIM_LIST
-		int16_t numAnims			= UnpackI16BEInPlace(shapeBase + offsetToAnimList);
-		int32_t* offsetsToAnimData	= (int32_t*) (shapeBase + offsetToAnimList + 2);
-		UnpackIntsBE(4, numAnims, offsetsToAnimData);
+		int32_t offsetToAnimList	= UnpackShapeI32(shapeBase + 6);
+		int16_t numAnims			= UnpackShapeI16(shapeBase + offsetToAnimList);
+		Ptr offsetsToAnimData		= shapeBase + offsetToAnimList + 2;
 
 		for (int a = 0; a < numAnims; a++)
 		{
-			Ptr animBase = shapeBase + offsetsToAnimData[a];
+			Ptr animBase = shapeBase + UnpackShapeI32(offsetsToAnimData + a * sizeof(int32_t));
 
 			uint8_t numCommands = animBase[0];		// aka "AnimLine"
 
-			UnpackIntsBE(2, numCommands*2, animBase+1);
+			for (int word = 0; word < numCommands * 2; word++)
+				UnpackShapeI16(animBase + 1 + word * sizeof(int16_t));
 			/*
 			for (int cmd = 0; cmd < numCommands; cmd++)
 			{
@@ -406,7 +426,7 @@ const FrameHeader* GetFrameHeader(
 	shapePtr = (const uint8_t*) gSHAPE_HEADER_Ptrs[groupNum][shapeNum];		// get ptr to SHAPE_HEADER
 	GAME_ASSERT(shapePtr);
 
-	int32_t offsetToFrameList = *(int32_t*) (shapePtr+2);					// get ptr to FRAME_LIST
+	int32_t offsetToFrameList = ReadUnpackedShapeOffset(shapePtr + 2);
 	fl = (const FrameList*) (shapePtr + offsetToFrameList);
 
 	GAME_ASSERT_MESSAGE(frameNum < fl->numFrames, "Illegal Frame #");		// get ptr to FRAME_HEADER

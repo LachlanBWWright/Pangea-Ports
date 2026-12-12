@@ -10,6 +10,7 @@
 /****************************/
 
 #include "game.h"
+#include "RenderBuffer.h"
 #include "profiling.h"
 
 
@@ -68,6 +69,7 @@ enum
 
 
 #define	GPS_MAP_TEXTURE_SIZE	64
+static uint8_t gUploadedGPSPixels[GPS_MAP_TEXTURE_SIZE * GPS_MAP_TEXTURE_SIZE * 4];
 #define	GPS_MAP_SIZE			(GPS_MAP_TEXTURE_SIZE-2)
 #define	GPS_DISPLAY_SIZE		2.5f
 
@@ -603,6 +605,7 @@ static TQ3Point3D				points[4] = { { -GPS_DISPLAY_SIZE,  GPS_DISPLAY_SIZE, 0 },
 			kRendererTextureFlags_ClampBoth);
 	mesh->glTextureName = textureName;
 	mesh->texturingMode = kQ3TexturingModeOpaque;
+	SDL_memcpy(gUploadedGPSPixels, GetPixBaseAddr(GetGWorldPixMap(gGPSGWorld)), sizeof(gUploadedGPSPixels));
 
 		/* BUILD GEOMETRY FOR THIS */
 
@@ -772,43 +775,47 @@ Boolean					forceUpdate = false;
 				/* UPDATE THE TEXTURE */
 				/**********************/
 
-		Render_BindTexture(gGPSObj->MeshList[0]->glTextureName);
-#ifdef __EMSCRIPTEN__
-		// WebGL 1 does not support GL_BGRA + GL_UNSIGNED_INT_8_8_8_8 in glTexSubImage2D.
-		// Convert to GL_RGBA + GL_UNSIGNED_BYTE (matching Render_LoadTexture's output format).
+		enum { rowBytes = GPS_MAP_TEXTURE_SIZE * 4 };
+		const uint8_t* src = (const uint8_t*) GetPixBaseAddr(GetGWorldPixMap(gGPSGWorld));
+		int firstRow = 0;
+		int endRow = GPS_MAP_TEXTURE_SIZE;
+		RenderBuffer_TrimUnchangedRows(src, gUploadedGPSPixels, rowBytes, &firstRow, &endRow);
+		if (firstRow < endRow)
 		{
-			int n = GPS_MAP_TEXTURE_SIZE * GPS_MAP_TEXTURE_SIZE;
-			uint8_t* rgba = (uint8_t*) SDL_malloc(n * 4);
-			const uint8_t* src = (const uint8_t*) GetPixBaseAddr(GetGWorldPixMap(gGPSGWorld));
-			// GL_UNSIGNED_INT_8_8_8_8 on little-endian: bytes are [A][R][G][B]
-			for (int i = 0; i < n; i++) {
-				rgba[i*4+0] = src[i*4+1]; // R
-				rgba[i*4+1] = src[i*4+2]; // G
-				rgba[i*4+2] = src[i*4+3]; // B
-				rgba[i*4+3] = src[i*4+0]; // A
+			size_t offset = (size_t)firstRow * rowBytes;
+			size_t bytes = (size_t)(endRow - firstRow) * rowBytes;
+			src += offset;
+			Render_BindTexture(gGPSObj->MeshList[0]->glTextureName);
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+			static uint8_t rgba[sizeof(gUploadedGPSPixels)];
+			for (size_t i = 0; i < bytes; i += 4) {
+				rgba[i+0] = src[i+1];
+				rgba[i+1] = src[i+2];
+				rgba[i+2] = src[i+3];
+				rgba[i+3] = src[i+0];
 			}
-			glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0,
-					GPS_MAP_TEXTURE_SIZE, GPS_MAP_TEXTURE_SIZE,
+			glTexSubImage2D(GL_TEXTURE_2D, 0, 0, firstRow,
+					GPS_MAP_TEXTURE_SIZE, endRow - firstRow,
 					GL_RGBA, GL_UNSIGNED_BYTE, rgba);
-			SDL_free(rgba);
-		}
 #else
-		glTexSubImage2D(
+			glTexSubImage2D(
 				GL_TEXTURE_2D,
 				0,
 				0,
-				0,
+				firstRow,
 				GPS_MAP_TEXTURE_SIZE,
-				GPS_MAP_TEXTURE_SIZE,
+				endRow - firstRow,
 				GL_BGRA,
 #if !(__BIG_ENDIAN__)
 				GL_UNSIGNED_INT_8_8_8_8,
 #else
 				GL_UNSIGNED_INT_8_8_8_8_REV,
 #endif
-				GetPixBaseAddr(GetGWorldPixMap(gGPSGWorld)));
+				src);
 #endif
-		CHECK_GL_ERROR();
+			CHECK_GL_ERROR();
+			SDL_memcpy(gUploadedGPSPixels + offset, src, bytes);
+		}
 
 
 		gOldGPSCoordX = x;

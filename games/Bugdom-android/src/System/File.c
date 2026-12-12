@@ -920,8 +920,7 @@ static void ReadLevelMetadata(void)
 	}
 	SDL_memcpy(json, *hand, (size_t)size);
 	json[size] = '\0';
-	if (!MetadataJSONIsValid(json, size) || !PangeaLevelMetadataJSONIsValid(json, (size_t)size, "bugdom1") || !strstr(json, "\"schemaVersion\":1") || !strstr(json, "\"game\":\"bugdom1\"") ||
-		!strstr(json, "\"identity\":\"") || !strstr(json, "\"properties\":{"))
+	if (!MetadataJSONIsValid(json, size) || !PangeaLevelMetadataJSONIsValid(json, (size_t)size, "bugdom1"))
 		DisposePtr((Ptr)json);
 	else
 		gLevelMetadataJSON = json;

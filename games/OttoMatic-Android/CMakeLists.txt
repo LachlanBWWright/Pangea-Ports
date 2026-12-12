@@ -107,23 +107,13 @@ else()
 	endif()
 	message("Building SDL3 from source: " ${SDL3_DIR})
 	add_subdirectory("${SDL3_DIR}" EXCLUDE_FROM_ALL)
-	# SDL3 generates SDL3Config.cmake and *Targets.cmake in its binary directory
-	# during the configure step.  Update SDL3_DIR to that binary directory so that
-	# subsequent find_package(SDL3 CONFIG) calls in subdirectories (e.g. Pomme)
-	# can locate the generated config files.
-	file(RELATIVE_PATH _sdl3_relpath "${CMAKE_SOURCE_DIR}" "${SDL3_DIR}")
-	set(SDL3_DIR "${CMAKE_BINARY_DIR}/${_sdl3_relpath}" CACHE PATH "" FORCE)
-	# Android toolchain sets CMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ONLY. set(CACHE FORCE)
-	# does NOT update the local variable, so we must explicitly use the binary path
-	# so that Pomme's find_package(SDL3) can locate SDL3Config.cmake.
-	list(APPEND CMAKE_FIND_ROOT_PATH "${CMAKE_BINARY_DIR}/${_sdl3_relpath}")
-	unset(_sdl3_relpath)
 endif()
 
 #------------------------------------------------------------------------------
 # DEPENDENCIES
 #------------------------------------------------------------------------------
 
+list(PREPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/../../shared/cmake")
 add_subdirectory(extern/Pomme)
 
 if(PANGEA_ENABLE_SCRIPTING)
@@ -153,7 +143,8 @@ list(APPEND GAME_SOURCES
 	${CMAKE_SOURCE_DIR}/../../shared/render/RenderPolicy.c
 	${CMAKE_SOURCE_DIR}/../../shared/render/RenderPolicy.h
 	${CMAKE_SOURCE_DIR}/../../shared/render/RenderGeometry.c
-	${CMAKE_SOURCE_DIR}/../../shared/render/RenderGeometry.h)
+	${CMAKE_SOURCE_DIR}/../../shared/render/RenderGeometry.h
+	${CMAKE_SOURCE_DIR}/../../shared/render/modern_gl.c)
 
 # Make source groups match file tree
 source_group(TREE ${GAME_SRCDIR} PREFIX "" FILES ${GAME_LOCAL_SOURCES})
@@ -180,6 +171,8 @@ endif()
 target_include_directories(${GAME_TARGET} PRIVATE ${GAME_SRCDIR}/Headers)
 target_include_directories(${GAME_TARGET} PRIVATE ${CMAKE_SOURCE_DIR}/../../shared/metadata)
 target_include_directories(${GAME_TARGET} PRIVATE ${CMAKE_SOURCE_DIR}/../../shared/render)
+target_include_directories(${GAME_TARGET} PRIVATE ${CMAKE_SOURCE_DIR}/../../shared/android)
+target_compile_definitions(${GAME_TARGET} PRIVATE PANGEA_MODERN_GL_OTTO_STATE=1)
 if(PANGEA_ENABLE_SCRIPTING)
 	target_include_directories(${GAME_TARGET} PRIVATE
 		${GAME_SRCDIR}/Scripting
@@ -330,7 +323,7 @@ endif()
 
 # On Android, link OpenGL ES
 if(ANDROID)
-	target_link_libraries(${GAME_TARGET} PRIVATE GLESv2 EGL)
+	target_link_libraries(${GAME_TARGET} PRIVATE GLESv3 EGL)
 endif()
 
 if(PANGEA_ENABLE_SCRIPTING)

@@ -44,7 +44,8 @@ void NextLap(short p)
 	gPlayerInfo[p].lapNum++;
 
 #ifdef PANGEA_ENABLE_SCRIPTING
-	CroMagScript_OnLapComplete(p, gPlayerInfo[p].lapNum);
+	if (gPlayerInfo[p].lapNum > 0)
+		CroMagScript_OnLapComplete(p, gPlayerInfo[p].lapNum);
 #endif
 
 	if (gPlayerInfo[p].lapNum >= gNumLapsThisRace)					// see if completed race
@@ -187,15 +188,7 @@ if (PangeaNet_IsHostAuthoritativeRemotePlayer(p))
 					if (!gPlayerInfo[p].checkpointTagged[i])							// if this checkpoint was not tagged then they didnt lap
 						goto no_lap;
 				}
-				gPlayerInfo[p].lapNum++;												// yep, we lapped because all the checkpoints were tagged
-
-					/* SEE IF COMPLETED THE RACE */
-
-				if (gPlayerInfo[p].lapNum >= gNumLapsThisRace)
-					PlayerCompletedRace(p);
-				else
-					ShowLapNum(p);
-
+				NextLap(p);
 
 no_lap:;
 				for (i = 0; i < gNumCheckpoints; i++)									// reset all tags

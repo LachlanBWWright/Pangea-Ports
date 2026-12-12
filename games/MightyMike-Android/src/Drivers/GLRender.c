@@ -22,18 +22,9 @@
 #include "misc.h"
 #include "renderdrivers.h"
 #include "framebufferfilter.h"
+#include "RenderBuffer.h"
 
 #include <SDL3/SDL_opengl.h>
-#include <SDL3/SDL_opengl_glext.h>
-PFNGLGENBUFFERSARBPROC glGenBuffersARB;
-PFNGLDELETEBUFFERSARBPROC glDeleteBuffersARB;
-PFNGLBINDBUFFERARBPROC glBindBufferARB;
-PFNGLMAPBUFFERARBPROC glMapBufferARB;
-PFNGLBUFFERDATAARBPROC glBufferDataARB;
-PFNGLUNMAPBUFFERARBPROC glUnmapBufferARB;
-
-// Marginal FPS increase at the cost of 1 frame of latency
-#define DEFERRED_TEX_UPDATE 0
 
 // RGB 5-6-5 appears to be the fastest format for streaming textures
 // on graphics cards that ship with ancient PPC hardware
@@ -61,8 +52,16 @@ PFNGLUNMAPBUFFERARBPROC glUnmapBufferARB;
 
 static SDL_GLContext gGLContext = NULL;
 static GLuint gFrameTexture = 0;
-static GLuint gFramePBO = 0;
+static color_t* gFramePixels[2];
+static int gCurrentFrameBuffer;
+static bool gHasUploadedFrame;
+static GLenum gFrameMagFilter;
+static int gFrameWidth;
+static int gFrameHeight;
+static int gFramePixelZoom;
 static GLint gMaxTextureSize = 0;
+static SDL_Rect gFrameViewport;
+static int gFramesToClear;
 
 const char* gRendererName = "NULL";
 Boolean gCanDoHQStretch = true;
@@ -124,36 +123,26 @@ static void GLRender_InitMatrices(void)
 	glLoadIdentity();
 }
 
-#define GL_GET_PROC_ADDRESS(t, proc) \
-do { \
-    (proc) = (t) SDL_GL_GetProcAddress(#proc); \
-    GAME_ASSERT_MESSAGE((proc), "Missing OpenGL procedure " #proc); \
-} while(0)
-
-static void InitTextureAndPBO(int pixelZoom)
+static void InitTexture(int pixelZoom)
 {
+	gHasUploadedFrame = false;
+	gCurrentFrameBuffer = 0;
+	gFrameWidth = VISIBLE_WIDTH;
+	gFrameHeight = VISIBLE_HEIGHT;
+	gFramePixelZoom = pixelZoom;
+	int frameBytes = gFrameWidth * gFrameHeight * pixelZoom * pixelZoom * (int)sizeof(color_t);
+	gFramePixels[0] = (color_t*)NewPtrClear(frameBytes);
+	gFramePixels[1] = (color_t*)NewPtrClear(frameBytes);
+	GAME_ASSERT(gFramePixels[0] && gFramePixels[1]);
 	glGenTextures(1, &gFrameTexture);
 	CHECK_GL_ERROR();
-
-	glGenBuffersARB(1, &gFramePBO);
-	CHECK_GL_ERROR();
-
-#if 0
-	glBindBufferARB(GL_PIXEL_UNPACK_BUFFER_ARB, gFramePBO);
-	// perhaps we don't need to do this everytime?
-	glBufferDataARB(
-		GL_PIXEL_UNPACK_BUFFER_ARB,
-		kFrameTextureWidth * kFrameTextureHeight * kFrameBytesPerPixel * (pixelZoom*pixelZoom),
-		NULL,
-		GL_STREAM_DRAW);
-	CHECK_GL_ERROR();
-#endif
 
 	glBindTexture(GL_TEXTURE_2D, gFrameTexture);
 	CHECK_GL_ERROR();
 
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	gFrameMagFilter = GL_NEAREST;
 
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
@@ -172,18 +161,18 @@ static void InitTextureAndPBO(int pixelZoom)
 	CHECK_GL_ERROR();
 }
 
-static void DeleteTextureAndPBO(void)
+static void DeleteFrameTexture(void)
 {
+	for (int i = 0; i < 2; i++)
+	{
+		if (gFramePixels[i])
+			DisposePtr((Ptr)gFramePixels[i]);
+		gFramePixels[i] = NULL;
+	}
 	if (gFrameTexture != 0)
 	{
 		glDeleteTextures(1, &gFrameTexture);
 		gFrameTexture = 0;
-	}
-
-	if (gFramePBO != 0)
-	{
-		glDeleteBuffersARB(1, &gFramePBO);
-		gFramePBO = 0;
 	}
 }
 
@@ -221,13 +210,6 @@ void GLRender_Init(void)
 	gCanDoHQStretch = gMaxTextureSize >= 2*kFrameTextureWidth;
 #endif
 
-	GL_GET_PROC_ADDRESS(PFNGLGENBUFFERSARBPROC, glGenBuffersARB);
-	GL_GET_PROC_ADDRESS(PFNGLDELETEBUFFERSARBPROC, glDeleteBuffersARB);
-	GL_GET_PROC_ADDRESS(PFNGLBINDBUFFERARBPROC, glBindBufferARB);
-	GL_GET_PROC_ADDRESS(PFNGLUNMAPBUFFERPROC, glUnmapBufferARB);
-	GL_GET_PROC_ADDRESS(PFNGLMAPBUFFERARBPROC, glMapBufferARB);
-	GL_GET_PROC_ADDRESS(PFNGLBUFFERDATAARBPROC, glBufferDataARB);
-
 #if !(NOVSYNC)
 	SDL_GL_SetSwapInterval(1);
 #else
@@ -235,6 +217,8 @@ void GLRender_Init(void)
 #endif
 
 	GLRender_InitMatrices();
+	gFrameViewport = (SDL_Rect){0};
+	gFramesToClear = 60;
 
 	glDisable(GL_FOG);
 	glEnable(GL_TEXTURE_2D);
@@ -253,14 +237,14 @@ void GLRender_Init(void)
 	glClear(GL_COLOR_BUFFER_BIT);
 	CHECK_GL_ERROR();
 
-	InitTextureAndPBO(1);
+	InitTexture(1);
 }
 
 void GLRender_Shutdown(void)
 {
 	ShutdownRenderThreads();
 
-	DeleteTextureAndPBO();
+	DeleteFrameTexture();
 
 	if (gGLContext)
 	{
@@ -301,10 +285,6 @@ static SDL_Rect GetViewportSize(void)
 
 void GLRender_PresentFramebuffer(void)
 {
-	static SDL_Rect previousViewportRect = {0};
-	static int previousEffectiveScalingType = kScaling_Unspecified;
-	static int needClear = 60;
-
 	const int vw = VISIBLE_WIDTH;
 	const int vh = VISIBLE_HEIGHT;
 
@@ -315,60 +295,45 @@ void GLRender_PresentFramebuffer(void)
 	// Update dimensions
 
 	SDL_Rect viewportRect = GetViewportSize();
-    if (!SDL_RectsEqual(&viewportRect, &previousViewportRect))
+	if (!SDL_RectsEqual(&viewportRect, &gFrameViewport))
 	{
-		previousViewportRect = viewportRect;
+		gFrameViewport = viewportRect;
 		glViewport(viewportRect.x, viewportRect.y, viewportRect.w, viewportRect.h);
-		needClear = 60;
+		gFramesToClear = 60;
 	}
 
-	bool isHQ = gEffectiveScalingType == kScaling_HQStretch;
-	bool wasHQ = previousEffectiveScalingType == kScaling_HQStretch;
-	if (wasHQ ^ isHQ)
+	int scale = gEffectiveScalingType == kScaling_HQStretch ? 2 : 1;
+	if (gFramePixelZoom != scale || gFrameWidth != vw || gFrameHeight != vh)
 	{
-		DeleteTextureAndPBO();
-		InitTextureAndPBO(isHQ? 2: 1);
+		if (gFrameWidth != vw || gFrameHeight != vh)
+			GLRender_InitMatrices();
+		DeleteFrameTexture();
+		InitTexture(scale);
 	}
-	previousEffectiveScalingType = gEffectiveScalingType;
 
-	int zvw = (isHQ ? 2 : 1) * vw;
-	int zvh = (isHQ ? 2 : 1) * vh;
+	int zvw = scale * vw;
+	int zvh = scale * vh;
 
 	//-------------------------------------------------------------------------
-	// Update PBO
-
-	glBindBufferARB(GL_PIXEL_UNPACK_BUFFER_ARB, gFramePBO);
-	CHECK_GL_ERROR();
-
-	// get new PBO
-	int numBytes = zvw * zvh * kFrameBytesPerPixel;
-	glBufferDataARB(GL_PIXEL_UNPACK_BUFFER_ARB, numBytes, NULL, GL_STREAM_DRAW);
-	CHECK_GL_ERROR();
-
-	void* mappedBuffer = glMapBufferARB(GL_PIXEL_UNPACK_BUFFER_ARB, GL_WRITE_ONLY);
-	CHECK_GL_ERROR();
-	GAME_ASSERT(mappedBuffer);
-
-	// now write data into the buffer, possibly in another thread
 	uint64_t startTicks = SDL_GetPerformanceCounter();
-	ConvertFramebufferMT(mappedBuffer);
+	color_t* pixels = gFramePixels[gCurrentFrameBuffer];
+	bool needsConversion = !gHasUploadedFrame || FramebufferConversionNeeded();
+	if (needsConversion)
+		ConvertFramebufferMT(pixels);
 	uint64_t endTicks = SDL_GetPerformanceCounter();
 	gFramebufferConvertMs = GLRender_ElapsedMs(startTicks, endTicks);
-
-	glUnmapBufferARB(GL_PIXEL_UNPACK_BUFFER_ARB);
-	CHECK_GL_ERROR();
 
 	//-------------------------------------------------------------------------
 	// Draw the quad
 
 	// On a Mini G4, NOT clearing the screen increases the framerate by 8%
 	// so don't do it unless the viewport rectangle has recently changed.
-	if (needClear > 0)
+	if (gFramesToClear > 0)
 	{
-		needClear--;
+		gFramesToClear--;
 		glClearColor(0,0,0,1);
 #if _DEBUG
-		if (needClear > 4)
+		if (gFramesToClear > 4)
 			glClearColor(0,0,1,1);
 #endif
 		glClear(GL_COLOR_BUFFER_BIT);
@@ -376,23 +341,42 @@ void GLRender_PresentFramebuffer(void)
 
 	glBindTexture(GL_TEXTURE_2D, gFrameTexture);
 
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER,
-					gEffectiveScalingType == kScaling_PixelPerfect ? GL_NEAREST : GL_LINEAR);
+	GLenum magFilter = gEffectiveScalingType == kScaling_PixelPerfect ? GL_NEAREST : GL_LINEAR;
+	if (magFilter != gFrameMagFilter)
+	{
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, magFilter);
+		gFrameMagFilter = magFilter;
+	}
 
-#if !DEFERRED_TEX_UPDATE
-	// Update the texture
 	startTicks = SDL_GetPerformanceCounter();
-	glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, zvw, zvh, kFramePixelFormat, kFramePixelType, NULL);
+	RenderDamageRect damage[RENDER_DAMAGE_BANDS];
+	int count = needsConversion ? RenderBuffer_GetDamage(pixels,
+		gHasUploadedFrame ? gFramePixels[gCurrentFrameBuffer ^ 1] : NULL,
+		zvw, zvh, kFrameBytesPerPixel, damage) : 0;
+	gFramebufferUploadBytes = 0;
+	if (count)
+	{
+		bool needsRowLength = count > 1 || damage[0].w != zvw;
+		if (needsRowLength)
+			glPixelStorei(GL_UNPACK_ROW_LENGTH, zvw);
+		for (int i = 0; i < count; i++)
+		{
+			RenderDamageRect r = damage[i];
+			glTexSubImage2D(GL_TEXTURE_2D, 0, r.x, r.y, r.w, r.h,
+				kFramePixelFormat, kFramePixelType, pixels + r.y * zvw + r.x);
+			gFramebufferUploadBytes += r.w * kFrameBytesPerPixel * r.h;
+		}
+		if (needsRowLength)
+			glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+		CHECK_GL_ERROR();
+		gHasUploadedFrame = true;
+		gCurrentFrameBuffer ^= 1;
+	}
 	endTicks = SDL_GetPerformanceCounter();
 	gFramebufferUpdateTextureMs = GLRender_ElapsedMs(startTicks, endTicks);
-	gFramebufferUploadBytes = numBytes;
-	CHECK_GL_ERROR();
-#endif
 
 	const float umax = vw * (1.0f / kFrameTextureWidth);
 	const float vmax = vh * (1.0f / kFrameTextureHeight);
-
-	GLRender_InitMatrices();
 
 	glBegin(GL_QUADS);
 	glTexCoord2f(   0, vmax); glVertex3f( 0, vh, 0);
@@ -410,17 +394,6 @@ void GLRender_PresentFramebuffer(void)
 	endTicks = SDL_GetPerformanceCounter();
 	gFramebufferPresentMs = GLRender_ElapsedMs(startTicks, endTicks);
 
-#if DEFERRED_TEX_UPDATE
-	//-------------------------------------------------------------------------
-	// Update texture
-
-	startTicks = SDL_GetPerformanceCounter();
-	glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, zvw, zvh, kFramePixelFormat, kFramePixelType, NULL);
-	endTicks = SDL_GetPerformanceCounter();
-	gFramebufferUpdateTextureMs = GLRender_ElapsedMs(startTicks, endTicks);
-	gFramebufferUploadBytes = numBytes;
-	CHECK_GL_ERROR();
-#endif
 }
 
 #endif // GLRENDER

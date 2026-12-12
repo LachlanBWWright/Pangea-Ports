@@ -15,6 +15,8 @@
 
 #include "game.h"
 #include "RenderPolicy.h"
+#include "RenderCacheLookup.h"
+#include "ReflectionMap.h"
 
 #ifdef __EMSCRIPTEN__
 #include <GLES2/gl2.h>
@@ -24,6 +26,10 @@
 #include <GLES2/gl2ext.h>
 #endif
 
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+#include "GLWireframe.h"
+#endif
+
 #include <QD3D.h>
 #include <string.h>
 #include <stdlib.h>
@@ -31,6 +37,10 @@
 #if defined(_WIN32)
 static PFNGLATTACHSHADERPROC gGlAttachShader;
 static PFNGLBINDATTRIBLOCATIONPROC gGlBindAttribLocation;
+static PFNGLBINDBUFFERPROC gGlBindBuffer;
+static PFNGLBUFFERDATAPROC gGlBufferData;
+static PFNGLDELETEBUFFERSPROC gGlDeleteBuffers;
+static PFNGLGENBUFFERSPROC gGlGenBuffers;
 static PFNGLCOMPILESHADERPROC gGlCompileShader;
 static PFNGLCREATEPROGRAMPROC gGlCreateProgram;
 static PFNGLCREATESHADERPROC gGlCreateShader;
@@ -56,6 +66,10 @@ static PFNGLVERTEXATTRIBPOINTERPROC gGlVertexAttribPointer;
 
 #define glAttachShader gGlAttachShader
 #define glBindAttribLocation gGlBindAttribLocation
+#define glBindBuffer gGlBindBuffer
+#define glBufferData gGlBufferData
+#define glDeleteBuffers gGlDeleteBuffers
+#define glGenBuffers gGlGenBuffers
 #define glCompileShader gGlCompileShader
 #define glCreateProgram gGlCreateProgram
 #define glCreateShader gGlCreateShader
@@ -83,6 +97,10 @@ static void LoadWindowsGLFunctions(void)
 {
 	gGlAttachShader = (PFNGLATTACHSHADERPROC) SDL_GL_GetProcAddress("glAttachShader");
 	gGlBindAttribLocation = (PFNGLBINDATTRIBLOCATIONPROC) SDL_GL_GetProcAddress("glBindAttribLocation");
+	gGlBindBuffer = (PFNGLBINDBUFFERPROC) SDL_GL_GetProcAddress("glBindBuffer");
+	gGlBufferData = (PFNGLBUFFERDATAPROC) SDL_GL_GetProcAddress("glBufferData");
+	gGlDeleteBuffers = (PFNGLDELETEBUFFERSPROC) SDL_GL_GetProcAddress("glDeleteBuffers");
+	gGlGenBuffers = (PFNGLGENBUFFERSPROC) SDL_GL_GetProcAddress("glGenBuffers");
 	gGlCompileShader = (PFNGLCOMPILESHADERPROC) SDL_GL_GetProcAddress("glCompileShader");
 	gGlCreateProgram = (PFNGLCREATEPROGRAMPROC) SDL_GL_GetProcAddress("glCreateProgram");
 	gGlCreateShader = (PFNGLCREATESHADERPROC) SDL_GL_GetProcAddress("glCreateShader");
@@ -145,6 +163,11 @@ GLint           loc_u_FogEnd;
 GLint           loc_u_AlphaTestEnabled;
 GLint           loc_u_AlphaThreshold;
 GLint           loc_u_UseVertexColors;
+GLint           loc_u_VertexColorAlpha;
+GLint           loc_u_ReflectionEnabled;
+GLint           loc_u_ReflectionObject;
+GLint           loc_u_ReflectionNormal;
+GLint           loc_u_ReflectionCamera;
 
 // Tracked GL state
 GLuint          boundTexture;
@@ -157,6 +180,8 @@ bool            lightingEnabled;
 bool            fogEnabled;
 bool            alphaTestEnabled;
 bool            useVertexColors;
+float           vertexColorAlpha;
+bool            reflectionEnabled;
 bool            sceneHasFog;
 float           fogStart;
 float           fogEnd;
@@ -187,15 +212,15 @@ static MeshQueueEntry*      gMeshQueuePtrs[MESHQUEUE_MAX_SIZE];
 static int                  gMeshQueueSize = 0;
 static bool                 gFrameStarted = false;
 
-static float                gBackupVertexColors[4*65536];
-
-#ifdef __EMSCRIPTEN__
 enum { VBO_ATTRIB_POS=0, VBO_ATTRIB_NORM=1, VBO_ATTRIB_COLOR=2, VBO_ATTRIB_TC=3, VBO_ATTRIB_COUNT=4 };
+enum { MESH_BUFFER_INDICES = 1 << VBO_ATTRIB_COUNT, MESH_BUFFERS_ALL = (MESH_BUFFER_INDICES << 1) - 1 };
 enum { MESH_CACHE_SIZE = 256 };
+enum { MESH_CACHE_HINTS = 512 };
 
 typedef struct MeshGpuCacheEntry
 {
 bool                    valid;
+uint8_t                 dirtyBuffers;
 uint32_t                lru;
 const TQ3TriMeshData*   mesh;
 const void*             points;
@@ -209,9 +234,8 @@ GLuint                  vbo[VBO_ATTRIB_COUNT];
 GLuint                  ebo;
 } MeshGpuCacheEntry;
 
-static GLuint               s_attrVBO[VBO_ATTRIB_COUNT] = {0,0,0,0};
-static GLuint               s_streamEBO = 0;
 static MeshGpuCacheEntry    s_meshCache[MESH_CACHE_SIZE];
+static uint16_t             s_meshCacheHint[MESH_CACHE_HINTS];
 static uint32_t             s_meshCacheTick = 1;
 static int                  s_forceCacheMiss = -1;
 
@@ -224,38 +248,12 @@ static bool ForceMeshCacheMisses(void)
 	}
 	return s_forceCacheMiss != 0;
 }
-#endif
-
 static int DrawOrderComparator(void const* a_void, void const* b_void);
 
-static void BeginDepthPass(const MeshQueueEntry* entry);
-static void BeginShadingPass(const MeshQueueEntry* entry);
-static void PrepareOpaqueShading(const MeshQueueEntry* entry);
-static void PrepareAlphaShading(const MeshQueueEntry* entry);
-static void SendGeometry(const MeshQueueEntry* entry);
-
-#ifdef __EMSCRIPTEN__
-static void VertexAttribVBO(GLint attribLoc, GLint attrIdx, GLint components, GLsizei numVerts, const GLfloat* data)
-{
-	glBindBuffer(GL_ARRAY_BUFFER, s_attrVBO[attrIdx]);
-	GLsizeiptr byteCount = (GLsizeiptr)(numVerts * components * sizeof(GLfloat));
-	glBufferData(GL_ARRAY_BUFFER, byteCount, data, GL_STREAM_DRAW);
-	gRenderStats.bufferUploadCalls++;
-	gRenderStats.bufferUploadBytes += (int) byteCount;
-	glVertexAttribPointer(attribLoc, components, GL_FLOAT, GL_FALSE, 0, 0);
-	glBindBuffer(GL_ARRAY_BUFFER, 0);
-}
-
-static void DrawElementsVBO(GLenum mode, GLsizei count, const TQ3TriMeshTriangleData* triangles)
-{
-	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, s_streamEBO);
-	GLsizeiptr byteCount = (GLsizeiptr)(count * sizeof(GLuint));
-	glBufferData(GL_ELEMENT_ARRAY_BUFFER, byteCount, triangles, GL_STREAM_DRAW);
-	gRenderStats.bufferUploadCalls++;
-	gRenderStats.bufferUploadBytes += (int) byteCount;
-	glDrawElements(mode, count, GL_UNSIGNED_INT, 0);
-	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
-}
+static void BeginShadingPass(const MeshQueueEntry* entry, const MeshGpuCacheEntry* cacheEntry);
+static void PrepareOpaqueShading(const MeshQueueEntry* entry, const MeshGpuCacheEntry* cacheEntry);
+static void PrepareAlphaShading(const MeshQueueEntry* entry, const MeshGpuCacheEntry* cacheEntry);
+static void SendGeometry(const MeshQueueEntry* entry, const MeshGpuCacheEntry* cacheEntry);
 
 static bool MeshCacheEntryMatches(const MeshGpuCacheEntry* entry, const TQ3TriMeshData* mesh)
 {
@@ -270,35 +268,55 @@ static bool MeshCacheEntryMatches(const MeshGpuCacheEntry* entry, const TQ3TriMe
 		&& entry->numTriangles == mesh->numTriangles;
 }
 
+static void UploadMeshBuffer(GLenum target, GLuint buffer, GLsizeiptr byteCount, const void* data)
+{
+	glBindBuffer(target, buffer);
+	glBufferData(target, byteCount, data, GL_STATIC_DRAW);
+	gRenderStats.bufferUploadCalls++;
+	gRenderStats.bufferUploadBytes += (int)byteCount;
+}
+
 static MeshGpuCacheEntry* GetMeshCacheEntry(const TQ3TriMeshData* mesh)
 {
 	MeshGpuCacheEntry* lruEntry = &s_meshCache[0];
+	MeshGpuCacheEntry* matchingEntry = NULL;
 	bool forceCacheMiss = ForceMeshCacheMisses();
 	gRenderStats.cacheLookups++;
 
-	for (int i = 0; i < MESH_CACHE_SIZE; i++)
+	uint16_t* hint = &s_meshCacheHint[RenderCacheLookupBucket(mesh, mesh->triangles, MESH_CACHE_HINTS)];
+	if (!forceCacheMiss && MeshCacheEntryMatches(&s_meshCache[*hint], mesh))
+		matchingEntry = &s_meshCache[*hint];
+
+	for (int i = 0; !matchingEntry && i < MESH_CACHE_SIZE; i++)
 	{
 		MeshGpuCacheEntry* entry = &s_meshCache[i];
 
 		if (!forceCacheMiss && MeshCacheEntryMatches(entry, mesh))
 		{
-			entry->lru = s_meshCacheTick++;
-			gRenderStats.cacheHits++;
-			return entry;
-		}
-
-		if (!entry->valid)
-		{
-			lruEntry = entry;
+			matchingEntry = entry;
 			break;
 		}
 
-		if (entry->lru < lruEntry->lru)
+		if (lruEntry->valid && (!entry->valid || entry->lru < lruEntry->lru))
 			lruEntry = entry;
 	}
 
+	uint8_t dirty = MESH_BUFFERS_ALL;
+	if (matchingEntry)
+	{
+		lruEntry = matchingEntry;
+		*hint = (uint16_t)(lruEntry - s_meshCache);
+		dirty = matchingEntry->dirtyBuffers;
+		if (!dirty)
+		{
+			matchingEntry->lru = s_meshCacheTick++;
+			gRenderStats.cacheHits++;
+			return matchingEntry;
+		}
+	}
+
 	gRenderStats.cacheMisses++;
-	if (lruEntry->valid)
+	if (!matchingEntry && lruEntry->valid)
 		gRenderStats.cacheEvictions++;
 
 	if (!lruEntry->vbo[VBO_ATTRIB_POS])
@@ -308,6 +326,8 @@ static MeshGpuCacheEntry* GetMeshCacheEntry(const TQ3TriMeshData* mesh)
 		glGenBuffers(1, &lruEntry->ebo);
 
 	lruEntry->valid = true;
+	*hint = (uint16_t)(lruEntry - s_meshCache);
+	lruEntry->dirtyBuffers = 0;
 	lruEntry->lru = s_meshCacheTick++;
 	lruEntry->mesh = mesh;
 	lruEntry->points = mesh->points;
@@ -318,47 +338,35 @@ static MeshGpuCacheEntry* GetMeshCacheEntry(const TQ3TriMeshData* mesh)
 	lruEntry->numPoints = mesh->numPoints;
 	lruEntry->numTriangles = mesh->numTriangles;
 
-	GLsizeiptr byteCount = (GLsizeiptr)(mesh->numPoints * sizeof(mesh->points[0]));
-	glBindBuffer(GL_ARRAY_BUFFER, lruEntry->vbo[VBO_ATTRIB_POS]);
-	glBufferData(GL_ARRAY_BUFFER, byteCount, mesh->points, GL_STATIC_DRAW);
-	gRenderStats.bufferUploadCalls++;
-	gRenderStats.bufferUploadBytes += (int) byteCount;
-
-	if (mesh->hasVertexNormals)
+	if (dirty & (1 << VBO_ATTRIB_POS))
 	{
-		byteCount = (GLsizeiptr)(mesh->numPoints * sizeof(mesh->vertexNormals[0]));
-		glBindBuffer(GL_ARRAY_BUFFER, lruEntry->vbo[VBO_ATTRIB_NORM]);
-		glBufferData(GL_ARRAY_BUFFER, byteCount, mesh->vertexNormals, GL_STATIC_DRAW);
-		gRenderStats.bufferUploadCalls++;
-		gRenderStats.bufferUploadBytes += (int) byteCount;
+		UploadMeshBuffer(GL_ARRAY_BUFFER, lruEntry->vbo[VBO_ATTRIB_POS],
+			mesh->numPoints * sizeof(mesh->points[0]), mesh->points);
 	}
-
-	if (mesh->hasVertexColors)
+	if (mesh->hasVertexNormals && (dirty & (1 << VBO_ATTRIB_NORM)))
 	{
-		byteCount = (GLsizeiptr)(mesh->numPoints * sizeof(mesh->vertexColors[0]));
-		glBindBuffer(GL_ARRAY_BUFFER, lruEntry->vbo[VBO_ATTRIB_COLOR]);
-		glBufferData(GL_ARRAY_BUFFER, byteCount, mesh->vertexColors, GL_STATIC_DRAW);
-		gRenderStats.bufferUploadCalls++;
-		gRenderStats.bufferUploadBytes += (int) byteCount;
+		UploadMeshBuffer(GL_ARRAY_BUFFER, lruEntry->vbo[VBO_ATTRIB_NORM],
+			mesh->numPoints * sizeof(mesh->vertexNormals[0]), mesh->vertexNormals);
 	}
-
-	if (mesh->vertexUVs)
+	if (mesh->hasVertexColors && (dirty & (1 << VBO_ATTRIB_COLOR)))
 	{
-		byteCount = (GLsizeiptr)(mesh->numPoints * sizeof(mesh->vertexUVs[0]));
-		glBindBuffer(GL_ARRAY_BUFFER, lruEntry->vbo[VBO_ATTRIB_TC]);
-		glBufferData(GL_ARRAY_BUFFER, byteCount, mesh->vertexUVs, GL_STATIC_DRAW);
-		gRenderStats.bufferUploadCalls++;
-		gRenderStats.bufferUploadBytes += (int) byteCount;
+		UploadMeshBuffer(GL_ARRAY_BUFFER, lruEntry->vbo[VBO_ATTRIB_COLOR],
+			mesh->numPoints * sizeof(mesh->vertexColors[0]), mesh->vertexColors);
+	}
+	if (mesh->vertexUVs && (dirty & (1 << VBO_ATTRIB_TC)))
+	{
+		UploadMeshBuffer(GL_ARRAY_BUFFER, lruEntry->vbo[VBO_ATTRIB_TC],
+			mesh->numPoints * sizeof(mesh->vertexUVs[0]), mesh->vertexUVs);
 	}
 
 	glBindBuffer(GL_ARRAY_BUFFER, 0);
 
-	byteCount = (GLsizeiptr)(mesh->numTriangles * sizeof(mesh->triangles[0]));
-	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, lruEntry->ebo);
-	glBufferData(GL_ELEMENT_ARRAY_BUFFER, byteCount, mesh->triangles, GL_STATIC_DRAW);
-	gRenderStats.bufferUploadCalls++;
-	gRenderStats.bufferUploadBytes += (int) byteCount;
-	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+	if (dirty & MESH_BUFFER_INDICES)
+	{
+		UploadMeshBuffer(GL_ELEMENT_ARRAY_BUFFER, lruEntry->ebo,
+			mesh->numTriangles * sizeof(mesh->triangles[0]), mesh->triangles);
+		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+	}
 
 	return lruEntry;
 }
@@ -373,6 +381,11 @@ static void CachedVertexAttrib(GLint attribLoc, const MeshGpuCacheEntry* entry, 
 static void DrawCachedElements(const MeshGpuCacheEntry* entry)
 {
 	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, entry->ebo);
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+	if (gDebugMode != DEBUG_MODE_WIREFRAME
+		|| !GLWireframeTryDrawWithBinding(GL_TRIANGLES, entry->numTriangles * 3, GL_UNSIGNED_INT,
+			entry->triangles, 0, entry->ebo, glDrawElements))
+#endif
 	glDrawElements(GL_TRIANGLES, entry->numTriangles * 3, GL_UNSIGNED_INT, 0);
 	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
 }
@@ -396,13 +409,6 @@ static void DeleteMeshCacheBuffers(void)
 		s_meshCache[i].valid = false;
 	}
 }
-
-#define ATTRIB_VBO(loc, vboIdx, components, mesh, field) VertexAttribVBO((loc), (vboIdx), (components), (mesh)->numPoints, (const GLfloat*)(mesh)->field)
-#define DRAW_ELEMENTS_VBO(mesh) DrawElementsVBO(GL_TRIANGLES, (mesh)->numTriangles * 3, (mesh)->triangles)
-#else
-#define ATTRIB_VBO(loc, vboIdx, components, mesh, field) glVertexAttribPointer((loc), (components), GL_FLOAT, GL_FALSE, 0, (mesh)->field)
-#define DRAW_ELEMENTS_VBO(mesh) glDrawElements(GL_TRIANGLES, (mesh)->numTriangles * 3, GL_UNSIGNED_INT, (mesh)->triangles)
-#endif
 
 #pragma mark -
 
@@ -459,8 +465,12 @@ const RenderModifiers kDefaultRenderMods_Pillarbox =
 /****************************/
 
 static const char* kVertexShaderSource =
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
 "precision mediump float;\n"
 "precision mediump int;\n"
+#else
+"#define highp\n"
+#endif
 "attribute vec3 a_Position;\n"
 "attribute vec3 a_Normal;\n"
 "attribute vec2 a_TexCoord;\n"
@@ -476,6 +486,7 @@ static const char* kVertexShaderSource =
 "uniform vec3 u_LightDir1;\n"
 "uniform vec4 u_LightColor1;\n"
 "uniform int  u_UseVertexColors;\n"
+"uniform float u_VertexColorAlpha;\n"
 "uniform vec4 u_DiffuseColor;\n"
 "uniform int  u_FogEnabled;\n"
 "uniform float u_FogStart;\n"
@@ -483,11 +494,13 @@ static const char* kVertexShaderSource =
 "varying vec2 v_TexCoord;\n"
 "varying vec4 v_Color;\n"
 "varying float v_FogFactor;\n"
+REFLECTION_MAP_SHADER_SOURCE
 "void main() {\n"
 "    vec4 eyePos = u_ModelView * vec4(a_Position, 1.0);\n"
 "    gl_Position = u_Projection * eyePos;\n"
-"    v_TexCoord = a_TexCoord;\n"
+"    v_TexCoord = u_ReflectionEnabled != 0 ? reflectionUV(a_Position, a_Normal) : a_TexCoord;\n"
 "    vec4 baseColor = (u_UseVertexColors != 0) ? a_Color : u_DiffuseColor;\n"
+"    if (u_UseVertexColors != 0) baseColor.a *= u_VertexColorAlpha;\n"
 "    if (u_LightingEnabled != 0) {\n"
 "        vec3 eyeNormal = normalize(u_NormalMatrix * a_Normal);\n"
 "        vec3 lit = u_AmbientColor.rgb;\n"
@@ -506,8 +519,10 @@ static const char* kVertexShaderSource =
 "}\n";
 
 static const char* kFragmentShaderSource =
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
 "precision mediump float;\n"
 "precision mediump int;\n"
+#endif
 "uniform sampler2D u_Texture0;\n"
 "uniform int u_TextureEnabled;\n"
 "uniform int u_AlphaTestEnabled;\n"
@@ -626,6 +641,11 @@ gState.loc_u_Projection      = glGetUniformLocation(gState.shaderProgram, "u_Pro
 gState.loc_u_ModelView       = glGetUniformLocation(gState.shaderProgram, "u_ModelView");
 gState.loc_u_NormalMatrix    = glGetUniformLocation(gState.shaderProgram, "u_NormalMatrix");
 gState.loc_u_DiffuseColor    = glGetUniformLocation(gState.shaderProgram, "u_DiffuseColor");
+gState.loc_u_VertexColorAlpha = glGetUniformLocation(gState.shaderProgram, "u_VertexColorAlpha");
+gState.loc_u_ReflectionEnabled = glGetUniformLocation(gState.shaderProgram, "u_ReflectionEnabled");
+gState.loc_u_ReflectionObject = glGetUniformLocation(gState.shaderProgram, "u_ReflectionObject");
+gState.loc_u_ReflectionNormal = glGetUniformLocation(gState.shaderProgram, "u_ReflectionNormal");
+gState.loc_u_ReflectionCamera = glGetUniformLocation(gState.shaderProgram, "u_ReflectionCamera");
 gState.loc_u_Texture0        = glGetUniformLocation(gState.shaderProgram, "u_Texture0");
 gState.loc_u_TextureEnabled  = glGetUniformLocation(gState.shaderProgram, "u_TextureEnabled");
 gState.loc_u_LightingEnabled = glGetUniformLocation(gState.shaderProgram, "u_LightingEnabled");
@@ -744,11 +764,7 @@ void Render_DeleteContext(void)
 {
 if (gGLContext)
 {
-#ifdef __EMSCRIPTEN__
-if (s_attrVBO[0]) { glDeleteBuffers(VBO_ATTRIB_COUNT, s_attrVBO); for (int i=0;i<VBO_ATTRIB_COUNT;i++) s_attrVBO[i]=0; }
-if (s_streamEBO) { glDeleteBuffers(1, &s_streamEBO); s_streamEBO = 0; }
 DeleteMeshCacheBuffers();
-#endif
 SDL_GL_DestroyContext(gGLContext);
 gGLContext = NULL;
 }
@@ -858,6 +874,8 @@ gState.lightingEnabled  = true;     glUniform1i(gState.loc_u_LightingEnabled,  1
 gState.fogEnabled       = false;    glUniform1i(gState.loc_u_FogEnabled,       0);
 gState.alphaTestEnabled = false;    glUniform1i(gState.loc_u_AlphaTestEnabled, 0);
 gState.useVertexColors  = false;    glUniform1i(gState.loc_u_UseVertexColors,  0);
+gState.vertexColorAlpha = 1.0f;      glUniform1f(gState.loc_u_VertexColorAlpha, 1.0f);
+gState.reflectionEnabled = false;    glUniform1i(gState.loc_u_ReflectionEnabled, 0);
 
 glUniform4f(gState.loc_u_DiffuseColor, 1, 1, 1, 1);
 glUniform4f(gState.loc_u_FogColor, 0, 0, 0, 1);
@@ -878,17 +896,11 @@ if (!gFullscreenQuad)
 gFullscreenQuad = MakeQuadMesh_UI(0, 0, GAME_VIEW_WIDTH, GAME_VIEW_HEIGHT, 0, 0, 1, 1);
 }
 
-#ifdef __EMSCRIPTEN__
-if (!s_attrVBO[0]) { glGenBuffers(VBO_ATTRIB_COUNT, s_attrVBO); }
-if (!s_streamEBO) { glGenBuffers(1, &s_streamEBO); }
-#endif
-
 CHECK_GL_ERROR();
 }
 
 void Render_InvalidateMeshCachePtr(const void* ptr)
 {
-#ifdef __EMSCRIPTEN__
 	if (!ptr)
 		return;
 
@@ -896,25 +908,24 @@ void Render_InvalidateMeshCachePtr(const void* ptr)
 	{
 		MeshGpuCacheEntry* entry = &s_meshCache[i];
 
-		if (entry->points == ptr
-			|| entry->normals == ptr
-			|| entry->colors == ptr
-			|| entry->uvs == ptr
-			|| entry->triangles == ptr)
+		if (!entry->valid)
+			continue;
+
+		uint8_t dirty = ((entry->points == ptr) << VBO_ATTRIB_POS)
+			| ((entry->normals == ptr) << VBO_ATTRIB_NORM)
+			| ((entry->colors == ptr) << VBO_ATTRIB_COLOR)
+			| ((entry->uvs == ptr) << VBO_ATTRIB_TC)
+			| (entry->triangles == ptr ? MESH_BUFFER_INDICES : 0);
+		if (dirty)
 		{
-			if (entry->valid)
-				gRenderStats.cacheInvalidations++;
-			entry->valid = false;
+			gRenderStats.cacheInvalidations++;
+			entry->dirtyBuffers |= dirty;
 		}
 	}
-#else
-	(void) ptr;
-#endif
 }
 
 void Render_InvalidateMeshCacheForMesh(const TQ3TriMeshData* mesh)
 {
-#ifdef __EMSCRIPTEN__
 	if (!mesh)
 		return;
 
@@ -927,16 +938,26 @@ void Render_InvalidateMeshCacheForMesh(const TQ3TriMeshData* mesh)
 			s_meshCache[i].valid = false;
 		}
 	}
-#else
-	(void) mesh;
-#endif
+}
+
+void Render_DisposeMesh(TQ3TriMeshData* mesh)
+{
+	Render_InvalidateMeshCacheForMesh(mesh);
+	Q3TriMeshData_Dispose(mesh);
+}
+
+void Render_DisposeMeshFile(TQ3MetaFile* file)
+{
+	for (int i = 0; i < file->numMeshes; i++)
+		Render_InvalidateMeshCacheForMesh(file->meshes[i]);
+	Q3MetaFile_Dispose(file);
 }
 
 void Render_EndScene(void)
 {
 if (gFullscreenQuad)
 {
-Q3TriMeshData_Dispose(gFullscreenQuad);
+Render_DisposeMesh(gFullscreenQuad);
 gFullscreenQuad = NULL;
 }
 }
@@ -983,7 +1004,7 @@ gState.boundTexture = textureName;
 
 #pragma mark - Texture Loading
 
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
 static void* ConvertBGRA32ToRGBA(const void* src, int width, int height)
 {
 int n = width * height;
@@ -1129,9 +1150,8 @@ glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 }
 #endif
 
-#ifdef __EMSCRIPTEN__
-// WebGL 1 only supports RGBA/RGB + UNSIGNED_BYTE (and a few 16-bit packed types).
-// Convert from Mac/legacy pixel formats to WebGL-compatible ones.
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+// Convert legacy desktop formats for GLES and WebGL.
 void* converted = NULL;
 GLenum glFormat = GL_RGBA;
 GLenum glType   = GL_UNSIGNED_BYTE;
@@ -1195,8 +1215,7 @@ int rowBytesInInput)
 {
 Render_BindTexture(textureName);
 
-#ifdef __EMSCRIPTEN__
-// WebGL 1 only supports RGBA/RGB + UNSIGNED_BYTE.
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
 // Convert legacy pixel formats, same as Render_LoadTexture.
 void* converted = NULL;
 GLenum glFormat = bufferFormat;
@@ -1417,9 +1436,10 @@ void Render_FlushQueue(void)
 
 		if (!entry->meshIsTransparent)
 		{
-			BeginShadingPass(entry);
-			PrepareOpaqueShading(entry);
-			SendGeometry(entry);
+			const MeshGpuCacheEntry* cacheEntry = GetMeshCacheEntry(entry->mesh);
+			BeginShadingPass(entry, cacheEntry);
+			PrepareOpaqueShading(entry, cacheEntry);
+			SendGeometry(entry, cacheEntry);
 		}
 		else
 		{
@@ -1446,9 +1466,10 @@ void Render_FlushQueue(void)
 		for (int i = 0; i < numDeferredColorMeshes; i++)
 		{
 			const MeshQueueEntry* entry = gMeshQueuePtrs[i];
-			BeginShadingPass(entry);
-			PrepareAlphaShading(entry);
-			SendGeometry(entry);
+			const MeshGpuCacheEntry* cacheEntry = GetMeshCacheEntry(entry->mesh);
+			BeginShadingPass(entry, cacheEntry);
+			PrepareAlphaShading(entry, cacheEntry);
+			SendGeometry(entry, cacheEntry);
 		}
 	}
 
@@ -1621,13 +1642,9 @@ static int DrawOrderComparator(const void* a_void, const void* b_void)
 
 #pragma mark -
 
-static void SendGeometry(const MeshQueueEntry* entry)
+static void SendGeometry(const MeshQueueEntry* entry, const MeshGpuCacheEntry* cacheEntry)
 {
 uint32_t statusBits = entry->mods->statusBits;
-const TQ3TriMeshData* mesh = entry->mesh;
-#ifdef __EMSCRIPTEN__
-const MeshGpuCacheEntry* cacheEntry = GetMeshCacheEntry(mesh);
-#endif
 
 // Cull backfaces unless explicitly kept
 SetState(GL_CULL_FACE, !(statusBits & STATUS_BIT_KEEPBACKFACES));
@@ -1637,11 +1654,7 @@ if (statusBits & STATUS_BIT_KEEPBACKFACES_2PASS)
 glCullFace(GL_FRONT);       // pass 1: draw backfaces
 
 // Submit vertex positions
-#ifdef __EMSCRIPTEN__
 CachedVertexAttrib(gState.loc_a_Position, cacheEntry, VBO_ATTRIB_POS, 3);
-#else
-ATTRIB_VBO(gState.loc_a_Position, VBO_ATTRIB_POS, 3, mesh, points);
-#endif
 
 // Upload combined modelview if the per-object transform changed
 if (gState.currentTransform != entry->transform)
@@ -1661,85 +1674,38 @@ UploadMatrix3x3NormalFromMV(&gCurrentModelView);
 gState.currentTransform = entry->transform;
 }
 
-#ifdef __EMSCRIPTEN__
 DrawCachedElements(cacheEntry);
-#else
-DRAW_ELEMENTS_VBO(mesh);
-#endif
 CHECK_GL_ERROR();
 
 // Pass 2: draw frontfaces (improves look of translucent spheres etc.)
 if (statusBits & STATUS_BIT_KEEPBACKFACES_2PASS)
 {
 glCullFace(GL_BACK);        // pass 2: draw frontfaces
-#ifdef __EMSCRIPTEN__
 DrawCachedElements(cacheEntry);
-#else
-DRAW_ELEMENTS_VBO(mesh);
-#endif
 CHECK_GL_ERROR();
 }
 }
 
-static void BeginDepthPass(const MeshQueueEntry* entry)
-{
-const TQ3TriMeshData* mesh = entry->mesh;
-#ifdef __EMSCRIPTEN__
-const MeshGpuCacheEntry* cacheEntry = GetMeshCacheEntry(mesh);
-#endif
-
-GAME_ASSERT(!(entry->mods->statusBits & STATUS_BIT_NOZWRITE));
-
-// Never write to color buffer in this pass
-SetColorMask(GL_FALSE);
-SetFlag(glDepthMask, true);
-EnableState(GL_DEPTH_TEST);
-
-// No lighting or fog needed for depth-only pass
-SetUniformBool(gState.loc_u_LightingEnabled, &gState.lightingEnabled, false);
-SetUniformBool(gState.loc_u_FogEnabled,      &gState.fogEnabled,      false);
-SetUniformBool(gState.loc_u_UseVertexColors, &gState.useVertexColors, false);
-glUniform4f(gState.loc_u_DiffuseColor, 1, 1, 1, 1);
-
-DisableAttrib(Normal);
-DisableAttrib(Color);
-
-if (gDebugMode != DEBUG_MODE_NOTEXTURES &&
-(mesh->texturingMode & kQ3TexturingModeExt_OpacityModeMask) != kQ3TexturingModeOff)
-{
-SetUniformBool(gState.loc_u_TextureEnabled,   &gState.textureEnabled,   true);
-SetUniformBool(gState.loc_u_AlphaTestEnabled, &gState.alphaTestEnabled, true);
-EnableAttrib(TexCoord);
-Render_BindTexture(mesh->glTextureName);
-#ifdef __EMSCRIPTEN__
-CachedVertexAttrib(gState.loc_a_TexCoord, cacheEntry, VBO_ATTRIB_TC, 2);
-#else
-ATTRIB_VBO(gState.loc_a_TexCoord, VBO_ATTRIB_TC, 2, mesh, vertexUVs);
-#endif
-CHECK_GL_ERROR();
-}
-else
-{
-SetUniformBool(gState.loc_u_TextureEnabled,   &gState.textureEnabled,   false);
-SetUniformBool(gState.loc_u_AlphaTestEnabled, &gState.alphaTestEnabled, false);
-DisableAttrib(TexCoord);
-}
-}
-
-static void BeginShadingPass(const MeshQueueEntry* entry)
+static void BeginShadingPass(const MeshQueueEntry* entry, const MeshGpuCacheEntry* cacheEntry)
 {
 const TQ3TriMeshData* mesh = entry->mesh;
 uint32_t statusBits = entry->mods->statusBits;
-#ifdef __EMSCRIPTEN__
-const MeshGpuCacheEntry* cacheEntry = GetMeshCacheEntry(mesh);
-#endif
 
 // Always write to color buffer in this pass
 SetColorMask(GL_TRUE);
 
-// Environment map effect
-if (statusBits & STATUS_BIT_REFLECTIONMAP)
-EnvironmentMapTriMesh(mesh, entry->transform);
+bool wantTexture = gDebugMode != DEBUG_MODE_NOTEXTURES
+	&& (mesh->texturingMode & kQ3TexturingModeExt_OpacityModeMask) != kQ3TexturingModeOff;
+bool wantReflection = wantTexture && (statusBits & STATUS_BIT_REFLECTIONMAP)
+	&& mesh->hasVertexNormals && entry->transform;
+SetUniformBool(gState.loc_u_ReflectionEnabled, &gState.reflectionEnabled, wantReflection);
+if (wantReflection)
+{
+	ReflectionMapUniforms reflection = ReflectionMap_MakeUniforms(entry->transform, &gGameViewInfoPtr->currentCameraCoords);
+	glUniformMatrix3fv(gState.loc_u_ReflectionObject, 1, GL_FALSE, reflection.object);
+	glUniformMatrix3fv(gState.loc_u_ReflectionNormal, 1, GL_FALSE, reflection.normal);
+	glUniform3f(gState.loc_u_ReflectionCamera, reflection.camera[0], reflection.camera[1], reflection.camera[2]);
+}
 
 // Lighting
 bool wantLighting = !((statusBits & STATUS_BIT_NULLSHADER)
@@ -1751,21 +1717,17 @@ bool wantFog = gState.sceneHasFog && !(statusBits & STATUS_BIT_NOFOG);
 SetUniformBool(gState.loc_u_FogEnabled, &gState.fogEnabled, wantFog);
 
 // Texture mapping
-if (gDebugMode != DEBUG_MODE_NOTEXTURES &&
-(mesh->texturingMode & kQ3TexturingModeExt_OpacityModeMask) != kQ3TexturingModeOff)
+if (wantTexture)
 {
 SetUniformBool(gState.loc_u_TextureEnabled, &gState.textureEnabled, true);
-EnableAttrib(TexCoord);
 Render_BindTexture(mesh->glTextureName);
-const float* uvs = (const float*)(statusBits & STATUS_BIT_REFLECTIONMAP ? gEnvMapUVs : mesh->vertexUVs);
-#ifdef __EMSCRIPTEN__
-if (statusBits & STATUS_BIT_REFLECTIONMAP)
-VertexAttribVBO(gState.loc_a_TexCoord, VBO_ATTRIB_TC, 2, mesh->numPoints, uvs);
+if (wantReflection)
+DisableAttrib(TexCoord);
 else
+{
+EnableAttrib(TexCoord);
 CachedVertexAttrib(gState.loc_a_TexCoord, cacheEntry, VBO_ATTRIB_TC, 2);
-#else
-glVertexAttribPointer(gState.loc_a_TexCoord, 2, GL_FLOAT, GL_FALSE, 0, uvs);
-#endif
+}
 CHECK_GL_ERROR();
 }
 else
@@ -1775,14 +1737,10 @@ DisableAttrib(TexCoord);
 }
 
 // Normal data (only when lighting is active)
-if (mesh->hasVertexNormals && wantLighting)
+if (mesh->hasVertexNormals && (wantLighting || wantReflection))
 {
 EnableAttrib(Normal);
-#ifdef __EMSCRIPTEN__
 CachedVertexAttrib(gState.loc_a_Normal, cacheEntry, VBO_ATTRIB_NORM, 3);
-#else
-ATTRIB_VBO(gState.loc_a_Normal, VBO_ATTRIB_NORM, 3, mesh, vertexNormals);
-#endif
 }
 else
 {
@@ -1790,14 +1748,23 @@ DisableAttrib(Normal);
 }
 }
 
-static void PrepareOpaqueShading(const MeshQueueEntry* entry)
+static void BindVertexColors(const MeshGpuCacheEntry* cacheEntry, float alpha)
+{
+	SetUniformBool(gState.loc_u_UseVertexColors, &gState.useVertexColors, true);
+	EnableAttrib(Color);
+	CachedVertexAttrib(gState.loc_a_Color, cacheEntry, VBO_ATTRIB_COLOR, 4);
+	if (gState.vertexColorAlpha != alpha)
+	{
+		gState.vertexColorAlpha = alpha;
+		glUniform1f(gState.loc_u_VertexColorAlpha, alpha);
+	}
+}
+
+static void PrepareOpaqueShading(const MeshQueueEntry* entry, const MeshGpuCacheEntry* cacheEntry)
 {
 const TQ3TriMeshData* mesh = entry->mesh;
 const uint32_t statusBits  = entry->mods->statusBits;
 TQ3TexturingMode texMode   = (mesh->texturingMode & kQ3TexturingModeExt_OpacityModeMask);
-#ifdef __EMSCRIPTEN__
-const MeshGpuCacheEntry* cacheEntry = GetMeshCacheEntry(mesh);
-#endif
 
 SetFlag(glDepthMask, !(statusBits & STATUS_BIT_NOZWRITE));
 
@@ -1806,13 +1773,7 @@ SetUniformBool(gState.loc_u_AlphaTestEnabled, &gState.alphaTestEnabled, wantAlph
 
 if (mesh->hasVertexColors)
 {
-SetUniformBool(gState.loc_u_UseVertexColors, &gState.useVertexColors, true);
-EnableAttrib(Color);
-#ifdef __EMSCRIPTEN__
-CachedVertexAttrib(gState.loc_a_Color, cacheEntry, VBO_ATTRIB_COLOR, 4);
-#else
-ATTRIB_VBO(gState.loc_a_Color, VBO_ATTRIB_COLOR, 4, mesh, vertexColors);
-#endif
+BindVertexColors(cacheEntry, 1.0f);
 }
 else
 {
@@ -1826,7 +1787,7 @@ mesh->diffuseColor.b * entry->mods->diffuseColor.b,
 }
 }
 
-static void PrepareAlphaShading(const MeshQueueEntry* entry)
+static void PrepareAlphaShading(const MeshQueueEntry* entry, const MeshGpuCacheEntry* cacheEntry)
 {
 	const TQ3TriMeshData* mesh = entry->mesh;
 	const uint32_t statusBits  = entry->mods->statusBits;
@@ -1848,24 +1809,7 @@ gState.blendFuncIsAdditive = wantAdditive;
 
 if (mesh->hasVertexColors)
 {
-SetUniformBool(gState.loc_u_UseVertexColors, &gState.useVertexColors, true);
-EnableAttrib(Color);
-
-// Bake autoFadeFactor into the per-vertex alpha channel
-GAME_ASSERT(4 * mesh->numPoints <= (int)(sizeof(gBackupVertexColors) / sizeof(gBackupVertexColors[0])));
-int j = 0;
-for (int v = 0; v < mesh->numPoints; v++)
-{
-gBackupVertexColors[j++] = mesh->vertexColors[v].r;
-gBackupVertexColors[j++] = mesh->vertexColors[v].g;
-gBackupVertexColors[j++] = mesh->vertexColors[v].b;
-gBackupVertexColors[j++] = mesh->vertexColors[v].a * entry->mods->autoFadeFactor;
-}
-#ifdef __EMSCRIPTEN__
-VertexAttribVBO(gState.loc_a_Color, VBO_ATTRIB_COLOR, 4, mesh->numPoints, gBackupVertexColors);
-#else
-glVertexAttribPointer(gState.loc_a_Color, 4, GL_FLOAT, GL_FALSE, 0, gBackupVertexColors);
-#endif
+BindVertexColors(cacheEntry, entry->mods->autoFadeFactor);
 }
 else
 {

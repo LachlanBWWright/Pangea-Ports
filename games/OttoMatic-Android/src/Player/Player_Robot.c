@@ -2832,7 +2832,7 @@ int OttoScript_ProbePunchWeaponJS(void)
 	if (!gPlayerInfo.objNode) return 0;
 	for (ObjNode *node = gFirstNodePtr; node; node = node->NextNode)
 	{
-		if (node != gPlayerInfo.objNode && node->HitByWeaponHandler[WEAPON_TYPE_FIST])
+		if (node != gPlayerInfo.objNode && node->NumCollisionBoxes == 1 && node->HitByWeaponHandler[WEAPON_TYPE_FIST])
 		{
 			target = node;
 			break;
@@ -2843,12 +2843,14 @@ int OttoScript_ProbePunchWeaponJS(void)
 	originalCoord = target->Coord;
 	target->Coord = fistCoord;
 	UpdateObjectTransforms(target);
+	CalcObjectBoxFromNode(target);
 	gPlayerInfo.objNode->PunchCanHurt = true;
 	CheckPunchCollision(gPlayerInfo.objNode);
 	if (target->CType != INVALID_NODE_FLAG)
 	{
 		target->Coord = originalCoord;
 		UpdateObjectTransforms(target);
+		CalcObjectBoxFromNode(target);
 	}
 	return gPlayerInfo.objNode->PunchCanHurt ? 0 : 1;
 }

@@ -4,6 +4,7 @@
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
+#include "AndroidGameData.h"
 
 #include "Pomme.h"
 #include "PommeInit.h"
@@ -91,7 +92,7 @@ tryAgain:
 			break;
 
 		case 2:
-			dataPath = "Data";
+			dataPath = PangeaBundledDataPath();
 			break;
 
 		default:
@@ -182,6 +183,7 @@ static void Boot(int argc, char** argv)
 #endif
 
 	// Start our "machine"
+		PangeaConfigureAndroid();
 	Pomme::Init();
 
 	// Load game prefs before starting
@@ -195,7 +197,11 @@ retryVideo:
 	}
 
 	// Create window
-#ifdef __EMSCRIPTEN__
+#if defined(__ANDROID__)
+	SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+	SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+	SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+#elif defined(__EMSCRIPTEN__)
 	// Emscripten uses WebGL, request an OpenGL ES2 context
 	SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
 	SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);

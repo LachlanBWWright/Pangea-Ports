@@ -8,7 +8,7 @@
 /****************************/
 
 #include <SDL3/SDL.h>
-#ifndef __EMSCRIPTEN__
+#if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
 #include <SDL3/SDL_opengl.h>
 #if !OSXPPC
 #include <SDL3/SDL_opengl_glext.h>
@@ -16,6 +16,8 @@
 #endif
 #include "game.h"
 #include "RenderPolicy.h"
+#include "RenderBuffer.h"
+#include "ReflectionMap.h"
 #include "profiling.h"
 
 extern TQ3Param2D				gEnvMapUVs[];
@@ -151,6 +153,10 @@ static RendererState gState;
 
 static	GLuint			gBackdropTextureName = 0;
 static	GLuint			gBackdropWidth = 0;
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+static UInt32*			gUploadedBackdrop;
+static uint8_t*			gBackdropUploadPixels;
+#endif
 static	GLuint			gBackdropHeight = 0;
 
 float					gFadeOverlayOpacity = 0;
@@ -324,7 +330,11 @@ void Render_SetViewportClearColor(TQ3ColorRGBA clearColor)
 
 void Render_BindTexture(GLuint textureName)
 {
-	if (gState.boundTexture != textureName)
+	GLuint currentTexture = gState.boundTexture;
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+	currentTexture = COMPAT_GL_CurrentTexture2D();
+#endif
+	if (currentTexture != textureName)
 	{
 		glBindTexture(GL_TEXTURE_2D, textureName);
 		gState.boundTexture = textureName;
@@ -360,8 +370,8 @@ GLuint Render_LoadTexture(
 	if (flags & kRendererTextureFlags_ClampV)
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
-#ifdef __EMSCRIPTEN__
-	// WebGL 1 does not support GL_BGRA, GL_UNSIGNED_INT_8_8_8_8, GL_UNSIGNED_INT_8_8_8_8_REV
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+	// Convert legacy desktop pixel formats for GLES and WebGL.
 	// or GL_UNSIGNED_SHORT_1_5_5_5_REV — we must convert to GL_RGBA + GL_UNSIGNED_BYTE.
 	// Also force CLAMP_TO_EDGE: GL_REPEAT on NPOT textures renders black in WebGL 1.
 	// Only force CLAMP_TO_EDGE for NPOT textures; POT textures may legitimately use GL_REPEAT.
@@ -705,11 +715,25 @@ static void DrawMeshList(int renderPass, const MeshQueueEntry* entry)
 			EnableState(GL_ALPHA_TEST);
 		}
 
-		// Environment map effect
-		if (applyEnvironmentMap)
+		bool wantReflection = applyEnvironmentMap && mesh->texturingMode != kQ3TexturingModeOff;
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+		wantReflection = wantReflection && mesh->hasVertexNormals && entry->transform;
+		if (wantReflection)
+		{
+			ReflectionMapUniforms reflection = ReflectionMap_MakeUniforms(
+				entry->transform, &gGameViewInfoPtr->cameraPlacement.cameraLocation);
+			COMPAT_GL_SetReflectionMap(reflection.object, reflection.normal, reflection.camera);
+		}
+		else if (applyEnvironmentMap)
+		{
+			COMPAT_GL_SetReflectionMap(NULL, NULL, NULL);
+		}
+#else
+		if (wantReflection)
 		{
 			EnvironmentMapTriMesh(mesh, entry->transform);
 		}
+#endif
 
 		// Cull backfaces or not
 		if (entry->mods->statusBits & STATUS_BIT_KEEPBACKFACES)
@@ -760,10 +784,22 @@ static void DrawMeshList(int renderPass, const MeshQueueEntry* entry)
 		if (mesh->texturingMode != kQ3TexturingModeOff)
 		{
 			EnableState(GL_TEXTURE_2D);
-			EnableClientState(GL_TEXTURE_COORD_ARRAY);
 			Render_BindTexture(mesh->glTextureName);
 
-			glTexCoordPointer(2, GL_FLOAT, 0, applyEnvironmentMap ? gEnvMapUVs : mesh->vertexUVs);
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+			if (wantReflection)
+			{
+				DisableClientState(GL_TEXTURE_COORD_ARRAY);
+			}
+			else
+			{
+				EnableClientState(GL_TEXTURE_COORD_ARRAY);
+				glTexCoordPointer(2, GL_FLOAT, 0, mesh->vertexUVs);
+			}
+#else
+			EnableClientState(GL_TEXTURE_COORD_ARRAY);
+			glTexCoordPointer(2, GL_FLOAT, 0, wantReflection ? gEnvMapUVs : mesh->vertexUVs);
+#endif
 			CHECK_GL_ERROR();
 		}
 		else
@@ -805,7 +841,11 @@ static void DrawMeshList(int renderPass, const MeshQueueEntry* entry)
 		CHECK_GL_ERROR();
 
 		// Submit normal data if any
-		if (mesh->hasVertexNormals && !(entry->mods->statusBits & STATUS_BIT_NULLSHADER))
+		bool wantNormals = mesh->hasVertexNormals && !(entry->mods->statusBits & STATUS_BIT_NULLSHADER);
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+		wantNormals |= wantReflection;
+#endif
+		if (wantNormals)
 		{
 			EnableClientState(GL_NORMAL_ARRAY);
 			glNormalPointer(GL_FLOAT, 0, mesh->vertexNormals);
@@ -834,6 +874,10 @@ static void DrawMeshList(int renderPass, const MeshQueueEntry* entry)
 		gRenderStats.triangles += mesh->numTriangles;
 	}
 
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+	if (applyEnvironmentMap)
+		COMPAT_GL_SetReflectionMap(NULL, NULL, NULL);
+#endif
 	if (matrixPushedYet)
 	{
 		glPopMatrix();
@@ -979,7 +1023,7 @@ static void Render_DrawBackdropQuad(bool keepBackdropAspectRatio)
 #else
 	glTexCoordPointer(2, GL_FLOAT, 0, uvs);
 #endif
-	glDrawElements(GL_TRIANGLES, 3*2, GL_UNSIGNED_BYTE, kFullscreenQuadTriangles);
+	glDrawElements_WithVertexCount(GL_TRIANGLES, 3*2, GL_UNSIGNED_BYTE, kFullscreenQuadTriangles, 4);
 }
 
 #pragma mark -
@@ -1016,6 +1060,14 @@ void Render_AllocBackdrop(int width, int height)
 	gBackdropWidth = width;
 	gBackdropHeight = height;
 	Ptr initialTextureBuffer = (Ptr) gBackdropPixels;
+
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+	size_t bytes = (size_t)width * height * sizeof(UInt32);
+	gUploadedBackdrop = SDL_malloc(bytes);
+	gBackdropUploadPixels = SDL_malloc(bytes);
+	GAME_ASSERT(gUploadedBackdrop && gBackdropUploadPixels);
+	SDL_memcpy(gUploadedBackdrop, gBackdropPixels, bytes);
+#endif
 
 #if OSXPPC
 	// No NPOT support, make a larger texture
@@ -1055,6 +1107,12 @@ void Render_DisposeBackdrop(void)
 
 	glDeleteTextures(1, &gBackdropTextureName);
 	gBackdropTextureName = 0;
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+	SDL_free(gUploadedBackdrop);
+	SDL_free(gBackdropUploadPixels);
+	gUploadedBackdrop = NULL;
+	gBackdropUploadPixels = NULL;
+#endif
 }
 
 void Render_ClearBackdrop(UInt32 argb)
@@ -1103,14 +1161,17 @@ void Render_DrawBackdrop(bool keepBackdropAspectRatio)
 		int subH = damageRect.bottom - damageRect.top;
 		const UInt32* srcBase = gBackdropPixels + (damageRect.top * gBackdropWidth + damageRect.left);
 
-#ifdef __EMSCRIPTEN__
-		// WebGL 1 does not support GL_UNPACK_ROW_LENGTH or GL_BGRA.
-		// Copy the dirty sub-rect (row by row) into a contiguous RGBA buffer.
-		uint8_t* tmp = (uint8_t*) SDL_malloc(subW * subH * 4);
-		for (int row = 0; row < subH; row++)
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+		UInt32* shadow = gUploadedBackdrop + (srcBase - gBackdropPixels);
+		int first = 0;
+		int end = subH;
+		RenderBuffer_TrimUnchangedRange(srcBase, shadow, gBackdropWidth * sizeof(UInt32),
+			subW * sizeof(UInt32), &first, &end);
+		for (int row = first; row < end; row++)
 		{
 			const uint8_t* sr = (const uint8_t*)(srcBase + row * gBackdropWidth);
-			uint8_t* dr = tmp + row * subW * 4;
+			uint8_t* dr = gBackdropUploadPixels + (row - first) * subW * 4;
+			SDL_memcpy(shadow + row * gBackdropWidth, sr, subW * sizeof(UInt32));
 			for (int col = 0; col < subW; col++)
 			{
 				// src bytes on little-endian GL_BGRA+GL_UNSIGNED_INT_8_8_8_8: [A][R][G][B]
@@ -1120,8 +1181,11 @@ void Render_DrawBackdrop(bool keepBackdropAspectRatio)
 				dr[col*4+3] = sr[col*4+0]; // A
 			}
 		}
-		glTexSubImage2D(GL_TEXTURE_2D, 0, damageRect.left, damageRect.top, subW, subH, GL_RGBA, GL_UNSIGNED_BYTE, tmp);
-		SDL_free(tmp);
+		if (first < end)
+		{
+			glTexSubImage2D(GL_TEXTURE_2D, 0, damageRect.left, damageRect.top + first,
+				subW, end - first, GL_RGBA, GL_UNSIGNED_BYTE, gBackdropUploadPixels);
+		}
 #else
 		// Set unpack row length to backdrop width so we can upload a sub-rect
 		GLint pUnpackRowLength;
@@ -1167,7 +1231,7 @@ void Render_DrawFadeOverlay(float opacity)
 	DisableClientState(GL_TEXTURE_COORD_ARRAY);
 	glColor4f(0, 0, 0, opacity);
 	glVertexPointer(2, GL_FLOAT, 0, kFullscreenQuadPointsNDC);
-	glDrawElements(GL_TRIANGLES, 3*2, GL_UNSIGNED_BYTE, kFullscreenQuadTriangles);
+	glDrawElements_WithVertexCount(GL_TRIANGLES, 3*2, GL_UNSIGNED_BYTE, kFullscreenQuadTriangles, 4);
 	Render_Exit2D();
 }
 

@@ -349,6 +349,8 @@
 
       onRuntimeInitialized: function() {
         stabilizeStartupCanvasSize();
+        document.getElementById('chk-fence').checked =
+          Module.ccall('BF_GetFenceCollision', 'number', [], []) === 1;
         console.log('[BillyFrontier] Runtime initialized');
         var el = document.getElementById('status-text');
         if (el) el.textContent = 'Starting game\u2026';
@@ -499,20 +501,9 @@
     });
 
     document.getElementById('chk-fence').addEventListener('change', function() {
-      if (typeof Module.ccall === 'function') {
+      if (window.PangeaGame) {
         Module.ccall('BF_SetFenceCollision', null, ['number'], [this.checked ? 1 : 0]);
       }
-    });
-
-    // Sync checkbox state after Module is ready
-    window.addEventListener('load', function() {
-      var checkInterval = setInterval(function() {
-        if (typeof Module.ccall === 'function') {
-          var enabled = Module.ccall('BF_GetFenceCollision', 'number', [], []);
-          document.getElementById('chk-fence').checked = (enabled === 1);
-          clearInterval(checkInterval);
-        }
-      }, 500);
     });
 
     // Upload a custom terrain .ter file into the Emscripten virtual filesystem

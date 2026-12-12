@@ -104,12 +104,6 @@ if(EMSCRIPTEN)
 	add_subdirectory("${_sdl3_src}" "${CMAKE_BINARY_DIR}/SDL3" EXCLUDE_FROM_ALL)
 	unset(_sdl3_src)
 
-	# SDL3's add_subdirectory creates targets in its binary dir.
-	# Point SDL3_DIR there so Pomme's find_package(SDL3) succeeds.
-	# Android/Emscripten toolchain sets CMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ONLY;
-	# set(CACHE FORCE) does NOT update the local var, so use explicit path.
-	set(SDL3_DIR "${CMAKE_BINARY_DIR}/SDL3" CACHE PATH "" FORCE)
-	list(APPEND CMAKE_FIND_ROOT_PATH "${CMAKE_BINARY_DIR}/SDL3")
 else()
 	# If SDL3_DIR wasn't specified, discover if the user put some prebuilt SDL3
 	# package in the 'extern' directory
@@ -139,13 +133,6 @@ else()
 		message("Building SDL3 from source: " ${SDL3_DIR})
 		add_subdirectory("${SDL3_DIR}" EXCLUDE_FROM_ALL)
 		# SDL3 writes SDL3Config.cmake into its binary directory during configure.
-		# Update SDL3_DIR so subsequent find_package(SDL3) calls (e.g. in Pomme) can find it.
-		file(RELATIVE_PATH _sdl3_relpath "${CMAKE_SOURCE_DIR}" "${SDL3_DIR}")
-		set(SDL3_DIR "${CMAKE_BINARY_DIR}/${_sdl3_relpath}" CACHE PATH "" FORCE)
-		# Android toolchain sets CMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ONLY. set(CACHE FORCE)
-		# does NOT update the local variable, so use explicit binary path.
-		list(APPEND CMAKE_FIND_ROOT_PATH "${CMAKE_BINARY_DIR}/${_sdl3_relpath}")
-		unset(_sdl3_relpath)
 	endif()
 endif()
 
@@ -153,6 +140,7 @@ endif()
 # DEPENDENCIES
 #------------------------------------------------------------------------------
 
+list(PREPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/../../shared/cmake")
 add_subdirectory(extern/Pomme)
 if(PANGEA_ENABLE_SCRIPTING)
 	add_subdirectory("${CMAKE_SOURCE_DIR}/../../shared/script" "${CMAKE_BINARY_DIR}/PangeaScript")
@@ -181,7 +169,8 @@ list(APPEND GAME_SOURCES
 	${CMAKE_SOURCE_DIR}/../../shared/render/RenderPolicy.c
 	${CMAKE_SOURCE_DIR}/../../shared/render/RenderPolicy.h
 	${CMAKE_SOURCE_DIR}/../../shared/render/RenderGeometry.c
-	${CMAKE_SOURCE_DIR}/../../shared/render/RenderGeometry.h)
+	${CMAKE_SOURCE_DIR}/../../shared/render/RenderGeometry.h
+	${CMAKE_SOURCE_DIR}/../../shared/render/modern_gl.c)
 
 # Make source groups match file tree
 source_group(TREE ${GAME_SRCDIR} PREFIX "" FILES ${GAME_LOCAL_SOURCES})
@@ -207,6 +196,7 @@ endif()
 target_include_directories(${GAME_TARGET} PRIVATE ${GAME_SRCDIR}/Headers)
 target_include_directories(${GAME_TARGET} PRIVATE ${CMAKE_SOURCE_DIR}/../../shared/metadata)
 target_include_directories(${GAME_TARGET} PRIVATE ${CMAKE_SOURCE_DIR}/../../shared/render)
+target_include_directories(${GAME_TARGET} PRIVATE ${CMAKE_SOURCE_DIR}/../../shared/android)
 if(PANGEA_ENABLE_SCRIPTING)
 	target_include_directories(${GAME_TARGET} PRIVATE
 		${GAME_SRCDIR}/Scripting
@@ -439,10 +429,6 @@ if(EMSCRIPTEN)
 	set_target_properties(${GAME_TARGET} PROPERTIES SUFFIX ".html")
 
 	target_link_options(${GAME_TARGET} PRIVATE
-		# Full OpenGL ES 2.0 emulation via our custom compat layer (modern_gl.c,
-		# vertex_array_compat.c, state_compat.c) instead of LEGACY_GL_EMULATION.
-		# LEGACY_GL_EMULATION has vertex-positioning bugs in Emscripten 3.x.
-		-sFULL_ES2=1
 		# WebGL 2 for better compatibility; UNSIGNED_INT index buffers are natively
 		# supported in WebGL 2 (no OES_element_index_uint extension needed).
 		-sMAX_WEBGL_VERSION=2

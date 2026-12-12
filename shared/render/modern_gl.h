@@ -7,7 +7,7 @@
 
 #if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
 
-#include <SDL3/SDL_opengl.h>
+#include <SDL3/SDL_opengles2.h>
 
 /****************************/
 /*    CONSTANTS             */
@@ -88,18 +88,14 @@ typedef struct
 typedef struct
 {
     GLuint vbo;
-    GLuint ibo;
     GLuint vao; // Not used in WebGL 1.0, but kept for future WebGL 2.0 support
 
     int numVertices;
-    int numIndices;
 
     GLfloat* positions;
     GLfloat* normals;
     GLfloat* colors;
     GLfloat* texCoords0;
-    GLfloat* texCoords1;
-    GLuint* indices;
 
     Boolean needsUpload;
     Boolean dynamic;
@@ -188,9 +184,6 @@ void ModernGL_UseShader(void);
 void ModernGL_UpdateUniforms(void);
 
 // Geometry management
-ModernGLGeometry* ModernGL_CreateGeometry(int numVertices, int numIndices, Boolean dynamic);
-void ModernGL_UploadGeometry(ModernGLGeometry* geom);
-void ModernGL_DrawGeometry(ModernGLGeometry* geom, GLenum mode);
 void ModernGL_FreeGeometry(ModernGLGeometry* geom);
 
 // State management
@@ -225,6 +218,7 @@ extern ImmediateModeBuffer gImmediateModeBuffer;
 
 void ModernGL_BeginImmediateMode(GLenum mode);
 void ModernGL_EndImmediateMode(void);
+void ModernGL_EndRetainedQuads(ModernGLGeometry** geometry);
 void ModernGL_ImmediateColor(float r, float g, float b, float a);
 void ModernGL_ImmediateNormal(float x, float y, float z);
 void ModernGL_ImmediateTexCoord(float u, float v);

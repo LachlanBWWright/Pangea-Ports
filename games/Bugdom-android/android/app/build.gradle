@@ -100,7 +100,7 @@ android {
             // Game data assets packaged into APK
             assets.srcDirs = ['../../Data']
             // SDL3 Java sources (downloaded by prepareSdlSource task) + game's own activity
-            java.srcDirs = ['src/main/java', '../../extern/SDL/android-project/app/src/main/java']
+            java.srcDirs = ['src/main/java', '../../extern/SDL/android-project/app/src/main/java', '../../../../shared/android/java']
         }
     }
 }

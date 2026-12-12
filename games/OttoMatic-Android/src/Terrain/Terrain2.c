@@ -209,7 +209,7 @@ int GetOttoLevelSpriteGroup(int level)
 
 int GetOttoCurrentModelGroup(void)
 {
-	return GetOttoItemModelGroup(-1);
+	return GetOttoLevelModelGroup(gLevelNum);
 }
 
 

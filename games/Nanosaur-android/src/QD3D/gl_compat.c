@@ -19,8 +19,22 @@
 #if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
 
 #include <SDL3/SDL.h>
+#include <GLES3/gl3.h>
+#ifdef __EMSCRIPTEN__
+#include <emscripten/html5_webgl.h>
+#endif
 #include "gl_compat.h"
 #include "renderer.h"
+#include "GLVertexStreams.h"
+#include "GLQuadBuffer.h"
+#include "GLSmallVertexCache.h"
+#include "ReflectionMap.h"
+#include "RenderBuffer.h"
+#include "RenderCacheLookup.h"
+
+#undef glActiveTexture
+#undef glBindTexture
+#undef glDeleteTextures
 
 #include <string.h>
 #include <math.h>
@@ -44,7 +58,6 @@ extern RenderStats gRenderStats;
 extern void emscripten_glEnable(GLenum cap);
 extern void emscripten_glDisable(GLenum cap);
 extern void emscripten_glGetFloatv(GLenum pname, GLfloat *data);
-extern void emscripten_glGetIntegerv(GLenum pname, GLint *data);
 extern void emscripten_glDrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices);
 extern void emscripten_glDrawArrays(GLenum mode, GLint first, GLsizei count);
 extern void emscripten_glHint(GLenum target, GLenum mode);
@@ -52,7 +65,6 @@ extern GLboolean emscripten_glIsEnabled(GLenum cap);
 #define REAL_glEnable           emscripten_glEnable
 #define REAL_glDisable          emscripten_glDisable
 #define REAL_glGetFloatv        emscripten_glGetFloatv
-#define REAL_glGetIntegerv      emscripten_glGetIntegerv
 #define REAL_glDrawElements     emscripten_glDrawElements
 #define REAL_glDrawArrays       emscripten_glDrawArrays
 #define REAL_glHint             emscripten_glHint
@@ -66,7 +78,6 @@ extern GLboolean emscripten_glIsEnabled(GLenum cap);
 static void      (*real_glEnable)      (GLenum)                              = NULL;
 static void      (*real_glDisable)     (GLenum)                              = NULL;
 static void      (*real_glGetFloatv)   (GLenum, GLfloat*)                    = NULL;
-static void      (*real_glGetIntegerv) (GLenum, GLint*)                      = NULL;
 static void      (*real_glDrawElements)(GLenum, GLsizei, GLenum, const void*)= NULL;
 static void      (*real_glDrawArrays)  (GLenum, GLint, GLsizei)              = NULL;
 static void      (*real_glHint)        (GLenum, GLenum)                      = NULL;
@@ -74,7 +85,6 @@ static GLboolean (*real_glIsEnabled)   (GLenum)                              = N
 #define REAL_glEnable           real_glEnable
 #define REAL_glDisable          real_glDisable
 #define REAL_glGetFloatv        real_glGetFloatv
-#define REAL_glGetIntegerv      real_glGetIntegerv
 #define REAL_glDrawElements     real_glDrawElements
 #define REAL_glDrawArrays       real_glDrawArrays
 #define REAL_glHint             real_glHint
@@ -83,6 +93,10 @@ static GLboolean (*real_glIsEnabled)   (GLenum)                              = N
 
 // ── 4×4 float matrix ─────────────────────────────────────────────────────────
 typedef struct { float m[16]; } Mat4;
+static Mat4 s_uploaded_modelview, s_uploaded_projection;
+static bool s_matrices_uploaded;
+static GLuint s_bound_textures[2];
+static int s_active_texture;
 
 static void mat4_identity(Mat4 *out) {
     memset(out, 0, sizeof(*out));
@@ -172,9 +186,9 @@ typedef struct {
     float nx,ny,nz;
     float r,g,b,a;
     float s0,t0;
-    float s1,t1;
 } ImmVert;
 static ImmVert s_imm_verts[IMMED_MAX_VERTS];
+static GLQuadBuffer s_imm_quads;
 static int     s_imm_count = 0;
 static GLenum  s_imm_prim  = GL_TRIANGLES;
 static int     s_in_begin  = 0;
@@ -184,7 +198,6 @@ static float   s_imm_cur_s0 = 0, s_imm_cur_t0 = 0;
 // ── GL objects ────────────────────────────────────────────────────────────────
 static GLuint  s_prog = 0;
 static GLuint  s_vbo  = 0;
-static GLuint  s_ibo  = 0;
 
 static float *s_interleave_buf = NULL;
 static int    s_interleave_buf_capacity = 0;
@@ -202,13 +215,20 @@ typedef struct {
     int         v_count;
     int         idx_count;
     int         idx_type;
+    GLenum      idx_source_type;
     uint8_t     valid;
+    unsigned    dirtyStreams;
+    int         vertexLayout[6];
     GLuint      vbo;
     GLuint      ibo;
+    GLuint      vao;
     uint64_t    lru_tick;
 } DrawCacheEntry;
 
 static DrawCacheEntry s_draw_cache[DRAW_CACHE_SIZE];
+static bool s_use_draw_vaos;
+static uint16_t s_draw_cache_hints[2 * DRAW_CACHE_SIZE];
+static GLVertexStreamScratch s_vertexStreamScratch;
 static uint64_t s_cache_lru_tick = 0;
 static int s_force_cache_miss = -1;
 
@@ -221,6 +241,8 @@ static int s_force_cache_miss = -1;
 
 // Uniform locations
 static GLint u_mv, u_proj, u_normal_mat;
+static GLint u_reflection_enabled, u_reflection_object, u_reflection_normal, u_reflection_camera;
+static bool s_reflection_enabled;
 static GLint u_current_color, u_use_color_array;
 static GLint u_lighting, u_ambient;
 static GLint u_num_lights;
@@ -260,6 +282,7 @@ static const char *VERT_SRC =
     "varying vec2 v_tc0;\n"
     "varying vec2 v_tc1;\n"
     "varying float v_fog_depth;\n"
+    REFLECTION_MAP_SHADER_SOURCE
     // Helper: compute contribution from one light
     "vec3 light_contrib(int li, vec3 n, vec4 ep) {\n"
     "  vec3 ld = (u_light_pos[li].w == 0.0)\n"
@@ -289,11 +312,10 @@ static const char *VERT_SRC =
     "    vec3 r = reflect(normalize(vec3(eye_pos)), normalize(u_normal_mat * a_normal));\n"
     "    float m = 2.0 * sqrt(r.x*r.x + r.y*r.y + (r.z+1.0)*(r.z+1.0));\n"
     "    v_tc1 = vec2(r.x/m + 0.5, r.y/m + 0.5);\n"
-    "    v_tc0 = a_texcoord0;\n"
     "  } else {\n"
-    "    v_tc0 = a_texcoord0;\n"
     "    v_tc1 = a_texcoord1;\n"
     "  }\n"
+    "  v_tc0 = u_ReflectionEnabled != 0 ? reflectionUV(a_position, a_normal) : a_texcoord0;\n"
     "  v_fog_depth = (u_fog != 0) ? abs(eye_pos.z) : 0.0;\n"
     "}\n";
 
@@ -370,46 +392,86 @@ static GLuint compile_shader(GLenum type, const char *src) {
 }
 
 // Upload matrices and lighting uniforms before a draw call
+static unsigned s_uniform_epoch;
+
+#define CACHED_UNIFORM(type, value, upload) do { \
+    static type previous; \
+    static unsigned epoch; \
+    type current = (value); \
+    if (epoch != s_uniform_epoch || memcmp(&previous, &current, sizeof(current))) { \
+        previous = current; \
+        epoch = s_uniform_epoch; \
+        upload; \
+    } \
+} while (0)
+#define UNIFORM_INT(location, value) CACHED_UNIFORM(GLint, value, glUniform1i(location, current))
+#define UNIFORM_FLOAT(location, value) CACHED_UNIFORM(GLfloat, value, glUniform1f(location, current))
+#define UNIFORM_VEC4(location, value) do { \
+    static GLfloat previous[4]; \
+    static unsigned epoch; \
+    bool changed = RenderBuffer_Update(previous, value, sizeof(previous)); \
+    if (epoch != s_uniform_epoch || changed) { \
+        epoch = s_uniform_epoch; \
+        glUniform4fv(location, 1, previous); \
+    } \
+} while (0)
+
 static void upload_uniforms(void) {
     glUseProgram(s_prog);
 
     // Matrices
-    glUniformMatrix4fv(u_mv,   1, GL_FALSE, s_modelview_stack[s_modelview_top].m);
-    glUniformMatrix4fv(u_proj, 1, GL_FALSE, s_projection_stack[s_projection_top].m);
-    float nm[9]; mat3_from_mat4(nm, &s_modelview_stack[s_modelview_top]);
-    glUniformMatrix3fv(u_normal_mat, 1, GL_FALSE, nm);
+    bool modelviewChanged = RenderBuffer_Update(&s_uploaded_modelview, &s_modelview_stack[s_modelview_top], sizeof(Mat4));
+    bool projectionChanged = RenderBuffer_Update(&s_uploaded_projection, &s_projection_stack[s_projection_top], sizeof(Mat4));
+    if (modelviewChanged || !s_matrices_uploaded)
+    {
+        glUniformMatrix4fv(u_mv, 1, GL_FALSE, s_uploaded_modelview.m);
+        float nm[9];
+        mat3_from_mat4(nm, &s_uploaded_modelview);
+        glUniformMatrix3fv(u_normal_mat, 1, GL_FALSE, nm);
+    }
+    if (projectionChanged || !s_matrices_uploaded)
+        glUniformMatrix4fv(u_proj, 1, GL_FALSE, s_uploaded_projection.m);
+    s_matrices_uploaded = true;
 
     // Current color
-    glUniform4fv(u_current_color, 1, s_current_color);
-    glUniform1i(u_use_color_array, s_ca_color.enabled ? 1 : 0);
+    UNIFORM_VEC4(u_current_color, s_current_color);
+    UNIFORM_INT(u_use_color_array, s_ca_color.enabled ? 1 : 0);
 
     // Lighting
-    glUniform1i(u_lighting, s_lighting_enabled ? 1 : 0);
-    glUniform4fv(u_ambient, 1, s_ambient_light);
+    UNIFORM_INT(u_lighting, s_lighting_enabled ? 1 : 0);
+    UNIFORM_VEC4(u_ambient, s_ambient_light);
+    static GLfloat lightValues[MAX_FILL_LIGHTS][3][4];
+    static unsigned lightEpoch[MAX_FILL_LIGHTS];
     int nl = 0;
     for (int i = 0; i < MAX_FILL_LIGHTS; i++) {
         if (s_lights[i].enabled) {
-            glUniform4fv(u_light_pos[nl], 1, s_lights[i].position);
-            glUniform4fv(u_light_diff[nl], 1, s_lights[i].diffuse);
-            glUniform4fv(u_light_amb[nl], 1, s_lights[i].ambient);
+            const GLfloat* values[] = {s_lights[i].position, s_lights[i].diffuse, s_lights[i].ambient};
+            const GLint locations[] = {u_light_pos[nl], u_light_diff[nl], u_light_amb[nl]};
+            for (int field = 0; field < 3; field++) {
+                GLfloat* previous = lightValues[nl][field];
+                if (RenderBuffer_Update(previous, values[field], sizeof(lightValues[0][0]))
+                    || lightEpoch[nl] != s_uniform_epoch)
+                    glUniform4fv(locations[field], 1, previous);
+            }
+            lightEpoch[nl] = s_uniform_epoch;
             nl++;
         }
     }
-    glUniform1i(u_num_lights, nl);
+    UNIFORM_INT(u_num_lights, nl);
 
     // Fog
-    glUniform1i(u_fog, s_fog_enabled ? 1 : 0);
+    UNIFORM_INT(u_fog, s_fog_enabled ? 1 : 0);
     if (s_fog_enabled) {
         int fm = (s_fog_mode == GL_EXP) ? 1 : (s_fog_mode == GL_EXP2) ? 2 : 0;
-        glUniform1i(u_fog_mode_u, fm);
-        glUniform1f(u_fog_start_u,   s_fog_start);
-        glUniform1f(u_fog_end_u,     s_fog_end);
-        glUniform1f(u_fog_density_u, s_fog_density);
-        glUniform4fv(u_fog_color_u, 1, s_fog_color);
+        UNIFORM_INT(u_fog_mode_u, fm);
+        UNIFORM_FLOAT(u_fog_start_u, s_fog_start);
+        UNIFORM_FLOAT(u_fog_end_u, s_fog_end);
+        UNIFORM_FLOAT(u_fog_density_u, s_fog_density);
+        UNIFORM_VEC4(u_fog_color_u, s_fog_color);
     }
 
     // Alpha test
-    glUniform1i(u_alpha_test_u, s_alpha_test_enabled ? 1 : 0);
+    UNIFORM_INT(u_alpha_test_u, s_alpha_test_enabled ? 1 : 0);
     if (s_alpha_test_enabled) {
         int af = 7; // ALWAYS
         if      (s_alpha_func == GL_NEVER)   af = 0;
@@ -419,46 +481,43 @@ static void upload_uniforms(void) {
         else if (s_alpha_func == GL_GREATER) af = 4;
         else if (s_alpha_func == GL_NOTEQUAL)af = 5;
         else if (s_alpha_func == GL_GEQUAL)  af = 6;
-        glUniform1i(u_alpha_func_u, af);
-        glUniform1f(u_alpha_ref_u, s_alpha_ref);
+        UNIFORM_INT(u_alpha_func_u, af);
+        UNIFORM_FLOAT(u_alpha_ref_u, s_alpha_ref);
     }
 
-    // Textures — query which texture units are active
-    GLint tex0 = 0, tex1 = 0;
-    glActiveTexture(GL_TEXTURE0);
-    glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex0);
-    glActiveTexture(GL_TEXTURE1);
-    glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex1);
+    if (s_active_texture != 0)
+        COMPAT_GL_ActiveTexture(GL_TEXTURE0);
 
-    // Restore active texture to 0 for default behaviour
-    glActiveTexture(GL_TEXTURE0);
+    int has_tex0 = s_bound_textures[0] && (s_ca_texcoord[0].enabled || s_reflection_enabled);
+    int has_tex1 = s_bound_textures[1] && (s_ca_texcoord[1].enabled || s_texgen_s);
 
-    int has_tex0 = (tex0 != 0) && s_ca_texcoord[0].enabled;
-    int has_tex1 = (tex1 != 0) && (s_ca_texcoord[1].enabled || s_texgen_s);
-
-    glUniform1i(u_texture0, has_tex0 ? 1 : 0);
-    glUniform1i(u_texture1, has_tex1 ? 1 : 0);
-    glUniform1i(u_sampler0, 0);
-    glUniform1i(u_sampler1, 1);
-    glUniform1i(u_texenv0,  s_texenv_mode[0]);
-    glUniform1i(u_texenv1,  s_texenv_mode[1]);
-    glUniform1i(u_texgen,   (s_texgen_s || s_texgen_t) ? 1 : 0);
+    UNIFORM_INT(u_texture0, has_tex0);
+    UNIFORM_INT(u_texture1, has_tex1);
+    UNIFORM_INT(u_texenv0, s_texenv_mode[0]);
+    UNIFORM_INT(u_texenv1, s_texenv_mode[1]);
+    UNIFORM_INT(u_texgen, s_texgen_s || s_texgen_t);
 }
 
 static int dc_find(const void *v_ptr, int v_count, const void *n_ptr,
                    const void *c_ptr, const void *t0_ptr, const void *t1_ptr,
-                   const void *idx_ptr, int idx_count, int idx_type)
+                   const void *idx_ptr, int idx_count, int idx_type, GLenum idx_source_type,
+                   const int vertexLayout[6])
 {
-    for (int i = 0; i < DRAW_CACHE_SIZE; i++)
+    unsigned bucket = RenderCacheLookupBucket(v_ptr, idx_ptr, 2 * DRAW_CACHE_SIZE);
+    int hint = s_draw_cache_hints[bucket];
+    for (int offset = 0; offset < DRAW_CACHE_SIZE; offset++)
     {
+        int i = (hint + offset) % DRAW_CACHE_SIZE;
         DrawCacheEntry *e = &s_draw_cache[i];
         if (!e->valid) continue;
         if (e->v_ptr == v_ptr && e->v_count == v_count &&
             e->n_ptr == n_ptr && e->c_ptr == c_ptr &&
             e->t0_ptr == t0_ptr && e->t1_ptr == t1_ptr &&
             e->idx_ptr == idx_ptr && e->idx_count == idx_count &&
-            e->idx_type == idx_type)
+            e->idx_type == idx_type && e->idx_source_type == idx_source_type &&
+            memcmp(e->vertexLayout, vertexLayout, sizeof(e->vertexLayout)) == 0)
         {
+            s_draw_cache_hints[bucket] = i;
             return i;
         }
     }
@@ -469,7 +528,7 @@ static int dc_find_lru(void)
 {
     for (int i = 0; i < DRAW_CACHE_SIZE; i++)
     {
-        if (!s_draw_cache[i].valid) return i;
+        if (!s_draw_cache[i].valid && !s_draw_cache[i].idx_ptr) return i;
     }
 
     int best = 0;
@@ -497,8 +556,15 @@ static bool force_cache_misses(void)
 
 void COMPAT_GL_InvalidateCachePtr(const void *ptr)
 {
+    if (!ptr) return;
     for (int i = 0; i < DRAW_CACHE_SIZE; i++)
     {
+        DrawCacheEntry* entry = &s_draw_cache[i];
+        entry->dirtyStreams |= ((entry->v_ptr == ptr) << GL_STREAM_POSITION)
+            | ((entry->n_ptr == ptr) << GL_STREAM_NORMAL)
+            | ((entry->c_ptr == ptr) << GL_STREAM_COLOR)
+            | ((entry->t0_ptr == ptr) << GL_STREAM_UV0)
+            | ((entry->t1_ptr == ptr) << GL_STREAM_UV1);
         if (s_draw_cache[i].v_ptr == ptr ||
             s_draw_cache[i].n_ptr == ptr ||
             s_draw_cache[i].c_ptr == ptr ||
@@ -509,6 +575,8 @@ void COMPAT_GL_InvalidateCachePtr(const void *ptr)
             if (s_draw_cache[i].valid)
                 gRenderStats.cacheInvalidations++;
             s_draw_cache[i].valid = 0;
+            if (s_draw_cache[i].idx_ptr == ptr)
+                s_draw_cache[i].idx_ptr = NULL;
         }
     }
 }
@@ -627,13 +695,21 @@ void COMPAT_GL_Init(void) {
     real_glEnable       = (void(*)(GLenum))       dlsym(RTLD_NEXT, "glEnable");
     real_glDisable      = (void(*)(GLenum))       dlsym(RTLD_NEXT, "glDisable");
     real_glGetFloatv    = (void(*)(GLenum,GLfloat*)) dlsym(RTLD_NEXT, "glGetFloatv");
-    real_glGetIntegerv  = (void(*)(GLenum,GLint*))   dlsym(RTLD_NEXT, "glGetIntegerv");
     real_glDrawElements = (void(*)(GLenum,GLsizei,GLenum,const void*)) dlsym(RTLD_NEXT, "glDrawElements");
     real_glDrawArrays   = (void(*)(GLenum,GLint,GLsizei)) dlsym(RTLD_NEXT, "glDrawArrays");
     real_glHint         = (void(*)(GLenum,GLenum)) dlsym(RTLD_NEXT, "glHint");
     real_glIsEnabled    = (GLboolean(*)(GLenum))  dlsym(RTLD_NEXT, "glIsEnabled");
 #endif // __ANDROID__
     // Init matrix stacks
+    s_matrices_uploaded = false;
+    s_uniform_epoch++;
+#ifdef __EMSCRIPTEN__
+    s_use_draw_vaos = emscripten_webgl_enable_OES_vertex_array_object(emscripten_webgl_get_current_context());
+#else
+    s_use_draw_vaos = true;
+#endif
+    memset(s_bound_textures, 0, sizeof(s_bound_textures));
+    s_active_texture = 0;
     for (int i = 0; i < MATRIX_STACK_DEPTH; i++) {
         mat4_identity(&s_modelview_stack[i]);
         mat4_identity(&s_projection_stack[i]);
@@ -664,6 +740,11 @@ void COMPAT_GL_Init(void) {
     u_mv         = glGetUniformLocation(s_prog, "u_mv");
     u_proj       = glGetUniformLocation(s_prog, "u_proj");
     u_normal_mat = glGetUniformLocation(s_prog, "u_normal_mat");
+    u_reflection_enabled = glGetUniformLocation(s_prog, "u_ReflectionEnabled");
+    u_reflection_object = glGetUniformLocation(s_prog, "u_ReflectionObject");
+    u_reflection_normal = glGetUniformLocation(s_prog, "u_ReflectionNormal");
+    u_reflection_camera = glGetUniformLocation(s_prog, "u_ReflectionCamera");
+    s_reflection_enabled = false;
     u_current_color   = glGetUniformLocation(s_prog, "u_current_color");
     u_use_color_array = glGetUniformLocation(s_prog, "u_use_color_array");
     u_lighting   = glGetUniformLocation(s_prog, "u_lighting");
@@ -691,10 +772,12 @@ void COMPAT_GL_Init(void) {
     u_texenv0     = glGetUniformLocation(s_prog, "u_texenv0");
     u_texenv1     = glGetUniformLocation(s_prog, "u_texenv1");
     u_texgen      = glGetUniformLocation(s_prog, "u_texgen");
+    glUseProgram(s_prog);
+    glUniform1i(u_sampler0, 0);
+    glUniform1i(u_sampler1, 1);
 
     // VBO for interleaved vertex data
     glGenBuffers(1, &s_vbo);
-    glGenBuffers(1, &s_ibo);
     memset(s_draw_cache, 0, sizeof(s_draw_cache));
     s_cache_lru_tick = 0;
 
@@ -903,13 +986,39 @@ void glAlphaFunc(GLenum func, GLclampf ref) {
 }
 
 // ── Texture env ───────────────────────────────────────────────────────────────
+void COMPAT_GL_ActiveTexture(GLenum unit)
+{
+    glActiveTexture(unit);
+    s_active_texture = (int)(unit - GL_TEXTURE0);
+}
+
+void COMPAT_GL_BindTexture(GLenum target, GLuint texture)
+{
+    glBindTexture(target, texture);
+    if (target == GL_TEXTURE_2D && s_active_texture >= 0 && s_active_texture < 2)
+        s_bound_textures[s_active_texture] = texture;
+}
+
+void COMPAT_GL_DeleteTextures(GLsizei count, const GLuint* textures)
+{
+    for (GLsizei i = 0; i < count; i++)
+    {
+        for (int unit = 0; unit < 2; unit++)
+            if (s_bound_textures[unit] == textures[i])
+                s_bound_textures[unit] = 0;
+    }
+    glDeleteTextures(count, textures);
+}
+
+GLuint COMPAT_GL_CurrentTexture2D(void)
+{
+    return s_active_texture >= 0 && s_active_texture < 2 ? s_bound_textures[s_active_texture] : 0;
+}
+
 void glTexEnvi(GLenum target, GLenum pname, GLint param) {
     if (target != GL_TEXTURE_ENV) return;
     // Determine which texture unit
-    GLint unit = 0;
-    typedef void (*getiv_t)(GLenum, GLint*);
-    REAL_glGetIntegerv(GL_ACTIVE_TEXTURE, &unit);
-    int tu = (unit >= (GLint)GL_TEXTURE0) ? (int)(unit - GL_TEXTURE0) : 0;
+    int tu = s_active_texture;
     if (tu < 0 || tu > 1) tu = 0;
 
     if (pname == GL_TEXTURE_ENV_MODE) {
@@ -1004,8 +1113,27 @@ void glDrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices
     glDrawElements_WithVertexCount(mode, count, type, indices, vertex_count);
 }
 
+void COMPAT_GL_SetReflectionMap(const float* object, const float* normal, const float* camera)
+{
+    bool enabled = object && normal && camera;
+    if (enabled || s_reflection_enabled)
+        glUseProgram(s_prog);
+    if (s_reflection_enabled != enabled)
+    {
+        s_reflection_enabled = enabled;
+        glUniform1i(u_reflection_enabled, enabled);
+    }
+    if (enabled)
+    {
+        glUniformMatrix3fv(u_reflection_object, 1, GL_FALSE, object);
+        glUniformMatrix3fv(u_reflection_normal, 1, GL_FALSE, normal);
+        glUniform3fv(u_reflection_camera, 1, camera);
+    }
+}
+
 void glDrawElements_WithVertexCount(GLenum mode, GLsizei count, GLenum type, const void *indices, int vertex_count) {
-    if (!s_ca_vertex.ptr || count <= 0) return;
+    if (!s_ca_vertex.ptr || count <= 0 || vertex_count <= 0) return;
+    const GLuint attributes[] = {ATTRIB_POSITION, ATTRIB_NORMAL, ATTRIB_COLOR, ATTRIB_TEXCOORD0, ATTRIB_TEXCOORD1};
 
     upload_uniforms();
 
@@ -1014,6 +1142,8 @@ void glDrawElements_WithVertexCount(GLenum mode, GLsizei count, GLenum type, con
     const void *t0_ptr = (s_ca_texcoord[0].enabled && s_ca_texcoord[0].ptr) ? s_ca_texcoord[0].ptr : NULL;
     const void *t1_ptr = (s_ca_texcoord[1].enabled && s_ca_texcoord[1].ptr) ? s_ca_texcoord[1].ptr : NULL;
 
+    const int vertexLayout[] = {s_ca_vertex.size, s_ca_vertex.stride, s_ca_normal.stride,
+        s_ca_color.stride, s_ca_texcoord[0].stride, s_ca_texcoord[1].stride};
     int effective_type = type;
     if (type == GL_UNSIGNED_INT && vertex_count <= 65535) {
         effective_type = GL_UNSIGNED_SHORT;
@@ -1021,36 +1151,64 @@ void glDrawElements_WithVertexCount(GLenum mode, GLsizei count, GLenum type, con
 
     gRenderStats.cacheLookups++;
     int cache_idx = -1;
-    if (!force_cache_misses())
+    if (!force_cache_misses() && (c_ptr || !s_ca_color.enabled))
     {
         cache_idx = dc_find(s_ca_vertex.ptr, vertex_count, n_ptr, c_ptr, t0_ptr, t1_ptr,
-                            indices, count, effective_type);
+                            indices, count, effective_type, type, vertexLayout);
     }
     if (cache_idx >= 0) {
         DrawCacheEntry *e = &s_draw_cache[cache_idx];
         e->lru_tick = ++s_cache_lru_tick;
         gRenderStats.cacheHits++;
 
-        glBindBuffer(GL_ARRAY_BUFFER, e->vbo);
-        bind_vertex_attribs();
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, e->ibo);
+        if (e->vao)
+            glBindVertexArray(e->vao);
+        else {
+            glBindBuffer(GL_ARRAY_BUFFER, e->vbo);
+            GLVertexStreams_Bind(attributes, vertex_count);
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, e->ibo);
+        }
         REAL_glDrawElements(mode, count, (GLenum)effective_type, 0);
         gRenderStats.drawCalls++;
-        disable_vertex_attribs();
+        if (e->vao)
+            glBindVertexArray(0);
+        else
+            disable_vertex_attribs();
         return;
     }
 
     gRenderStats.cacheMisses++;
-    int vbo_bytes = build_interleave_buffer(vertex_count);
-    if (vbo_bytes < 0) return;
+    int slot = dc_find_lru();
+    bool reuseIndices = false;
+    bool reuseVertices = false;
+    if (!force_cache_misses()) {
+        int bestScore = 0;
+        for (int i = 0; i < DRAW_CACHE_SIZE; i++) {
+            DrawCacheEntry *entry = &s_draw_cache[i];
+            bool sameVertices = entry->vbo && entry->v_ptr == s_ca_vertex.ptr && entry->v_count == vertex_count;
+            bool sameIndices = entry->ibo && entry->idx_ptr == indices && entry->idx_count == count &&
+                entry->idx_type == effective_type && entry->idx_source_type == type;
+            int score = 2 * sameVertices + sameIndices;
+            if (score <= bestScore)
+                continue;
+            bestScore = score;
+            slot = i;
+            reuseVertices = sameVertices;
+            reuseIndices = sameIndices;
+            if (score == 3)
+                break;
+        }
+    }
 
     int ibo_bytes = 0;
     const void *ibo_src = indices;
-    if (type == GL_UNSIGNED_INT) {
+    if (!reuseIndices && type == GL_UNSIGNED_INT) {
         if (vertex_count <= 65535) {
             int needed_size = count * (int)sizeof(GLushort);
             if (needed_size > s_index_conv_buf_capacity) {
-                s_index_conv_buf = (GLushort *)realloc(s_index_conv_buf, needed_size);
+                GLushort* grown = realloc(s_index_conv_buf, needed_size);
+                if (!grown) return;
+                s_index_conv_buf = grown;
                 s_index_conv_buf_capacity = needed_size;
             }
             const GLuint *uint_idx = (const GLuint *)indices;
@@ -1061,12 +1219,11 @@ void glDrawElements_WithVertexCount(GLenum mode, GLsizei count, GLenum type, con
             ibo_bytes = count * (int)sizeof(GLuint);
             effective_type = GL_UNSIGNED_INT;
         }
-    } else {
+    } else if (!reuseIndices) {
         GLsizei sz = (type == GL_UNSIGNED_SHORT) ? sizeof(GLushort) : sizeof(GLubyte);
         ibo_bytes = count * (int)sz;
     }
 
-    int slot = dc_find_lru();
     DrawCacheEntry *e = &s_draw_cache[slot];
     if (e->valid)
         gRenderStats.cacheEvictions++;
@@ -1075,16 +1232,41 @@ void glDrawElements_WithVertexCount(GLenum mode, GLsizei count, GLenum type, con
     if (!e->ibo) glGenBuffers(1, &e->ibo);
 
     glBindBuffer(GL_ARRAY_BUFFER, e->vbo);
-    glBufferData(GL_ARRAY_BUFFER, vbo_bytes, s_interleave_buf, GL_DYNAMIC_DRAW);
-    gRenderStats.bufferUploadCalls++;
+    const GLVertexStream streams[] = {
+        {s_ca_vertex.ptr, s_ca_vertex.stride ? s_ca_vertex.stride : s_ca_vertex.size * (int)sizeof(float),
+            s_ca_vertex.size >= 3 ? 3 : 2, {0}},
+        {n_ptr, s_ca_normal.stride, 3, {0, 0, 1, 0}},
+        {c_ptr, s_ca_color.stride, 4, {s_current_color[0], s_current_color[1], s_current_color[2], s_current_color[3]}},
+        {t0_ptr, s_ca_texcoord[0].stride, 2, {0}},
+        {t1_ptr, s_ca_texcoord[1].stride, 2, {0}},
+    };
+    unsigned dirty = e->dirtyStreams
+        | ((e->n_ptr != n_ptr) << GL_STREAM_NORMAL)
+        | ((e->c_ptr != c_ptr) << GL_STREAM_COLOR)
+        | ((e->t0_ptr != t0_ptr) << GL_STREAM_UV0)
+        | ((e->t1_ptr != t1_ptr) << GL_STREAM_UV1);
+    if (!c_ptr && s_ca_color.enabled) dirty |= 1u << GL_STREAM_COLOR;
+    if (memcmp(e->vertexLayout, vertexLayout, sizeof(vertexLayout)) != 0) dirty = GL_STREAM_ALL;
+    int uploadCalls = 0;
+    int vbo_bytes = GLVertexStreams_Upload(&s_vertexStreamScratch, streams, vertex_count, dirty, !reuseVertices, &uploadCalls);
+    if (vbo_bytes < 0) return;
+    gRenderStats.bufferUploadCalls += uploadCalls;
     gRenderStats.bufferUploadBytes += vbo_bytes;
-    gRenderStats.verticesUploaded += vertex_count;
-    bind_vertex_attribs();
+    if (vbo_bytes) gRenderStats.verticesUploaded += vertex_count;
+    bool configureVAO = !e->vao || e->v_count != vertex_count;
+    if (s_use_draw_vaos && !e->vao)
+        glGenVertexArrays(1, &e->vao);
+    if (e->vao)
+        glBindVertexArray(e->vao);
+    if (!e->vao || configureVAO)
+        GLVertexStreams_Bind(attributes, vertex_count);
 
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, e->ibo);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER, ibo_bytes, ibo_src, GL_DYNAMIC_DRAW);
-    gRenderStats.bufferUploadCalls++;
-    gRenderStats.bufferUploadBytes += ibo_bytes;
+    if (!reuseIndices) {
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, ibo_bytes, ibo_src, GL_DYNAMIC_DRAW);
+        gRenderStats.bufferUploadCalls++;
+        gRenderStats.bufferUploadBytes += ibo_bytes;
+    }
 
     e->v_ptr = s_ca_vertex.ptr;
     e->n_ptr = n_ptr;
@@ -1095,12 +1277,19 @@ void glDrawElements_WithVertexCount(GLenum mode, GLsizei count, GLenum type, con
     e->v_count = vertex_count;
     e->idx_count = count;
     e->idx_type = effective_type;
+    e->idx_source_type = type;
     e->valid = 1;
+    s_draw_cache_hints[RenderCacheLookupBucket(e->v_ptr, indices, 2 * DRAW_CACHE_SIZE)] = slot;
+    e->dirtyStreams = 0;
+    memcpy(e->vertexLayout, vertexLayout, sizeof(vertexLayout));
     e->lru_tick = ++s_cache_lru_tick;
 
     REAL_glDrawElements(mode, count, (GLenum)effective_type, 0);
     gRenderStats.drawCalls++;
-    disable_vertex_attribs();
+    if (e->vao)
+        glBindVertexArray(0);
+    else
+        disable_vertex_attribs();
 }
 
 void glDrawArrays(GLenum mode, GLint first, GLsizei count) {
@@ -1145,7 +1334,6 @@ static void imm_emit(float x, float y, float z) {
     v->r  = s_current_color[0]; v->g  = s_current_color[1];
     v->b  = s_current_color[2]; v->a  = s_current_color[3];
     v->s0 = s_imm_cur_s0; v->t0 = s_imm_cur_t0;
-    v->s1 = 0; v->t1 = 0;
 }
 
 void glVertex2f(GLfloat x, GLfloat y) { imm_emit(x, y, 0); }
@@ -1156,62 +1344,27 @@ void glEnd(void) {
     if (!s_in_begin || s_imm_count == 0) { s_in_begin = 0; return; }
     s_in_begin = 0;
 
-    // Convert GL_QUADS to triangles (2 tris per quad)
-    ImmVert *src  = s_imm_verts;
-    int      nsrc = s_imm_count;
-    ImmVert *draw_buf = src;
-    int      draw_cnt = nsrc;
-    ImmVert *tmp = NULL;
-    GLenum   draw_prim = s_imm_prim;
-
-    if (s_imm_prim == GL_QUADS && nsrc >= 4) {
-        int nquads = nsrc / 4;
-        tmp = (ImmVert *)malloc(nquads * 6 * sizeof(ImmVert));
-        if (tmp) {
-            draw_cnt = 0;
-            for (int q = 0; q < nquads; q++) {
-                ImmVert *qv = &src[q*4];
-                tmp[draw_cnt++] = qv[0]; tmp[draw_cnt++] = qv[1]; tmp[draw_cnt++] = qv[2];
-                tmp[draw_cnt++] = qv[0]; tmp[draw_cnt++] = qv[2]; tmp[draw_cnt++] = qv[3];
-            }
-            draw_buf  = tmp;
-            draw_prim = GL_TRIANGLES;
-        }
-    } else if (s_imm_prim == GL_POLYGON && nsrc >= 3) {
-        tmp = (ImmVert *)malloc((nsrc-2) * 3 * sizeof(ImmVert));
-        if (tmp) {
-            draw_cnt = 0;
-            for (int i = 1; i < nsrc-1; i++) {
-                tmp[draw_cnt++] = src[0];
-                tmp[draw_cnt++] = src[i];
-                tmp[draw_cnt++] = src[i+1];
-            }
-            draw_buf  = tmp;
-            draw_prim = GL_TRIANGLES;
-        }
+    bool quads = s_imm_prim == GL_QUADS;
+    int quadCount = quads ? s_imm_count / 4 : 0;
+    int draw_cnt = quads ? quadCount * 4 : s_imm_count;
+    if (!draw_cnt) return;
+    GLenum draw_prim = s_imm_prim == GL_POLYGON ? GL_TRIANGLE_FAN : s_imm_prim;
+    if (quads) {
+        int indexBytes = GLQuadBuffer_Bind(&s_imm_quads, quadCount);
+        if (indexBytes < 0) return;
+        gRenderStats.bufferUploadCalls += indexBytes != 0;
+        gRenderStats.bufferUploadBytes += indexBytes;
     }
 
-    // Build interleaved VBO from the immediate-mode buffer
-    const int STRIDE = (3+3+4+2+2) * sizeof(float);
-    float *vbo_data = (float *)malloc(draw_cnt * STRIDE);
-    if (!vbo_data) { free(tmp); return; }
-    for (int i = 0; i < draw_cnt; i++) {
-        float *d = vbo_data + i*(3+3+4+2+2);
-        ImmVert *v = &draw_buf[i];
-        d[0]=v->x; d[1]=v->y; d[2]=v->z;
-        d[3]=v->nx; d[4]=v->ny; d[5]=v->nz;
-        d[6]=v->r; d[7]=v->g; d[8]=v->b; d[9]=v->a;
-        d[10]=v->s0; d[11]=v->t0;
-        d[12]=v->s1; d[13]=v->t1;
-    }
-    free(tmp);
-
+    const int STRIDE = sizeof(ImmVert);
     glBindBuffer(GL_ARRAY_BUFFER, s_vbo);
-    glBufferData(GL_ARRAY_BUFFER, draw_cnt * STRIDE, vbo_data, GL_STREAM_DRAW);
-    gRenderStats.bufferUploadCalls++;
-    gRenderStats.bufferUploadBytes += draw_cnt * STRIDE;
-    gRenderStats.verticesUploaded += draw_cnt;
-    free(vbo_data);
+    size_t uploaded = draw_cnt * STRIDE;
+    if (!GLSmallVertexCache_Bind(s_imm_verts, uploaded, &uploaded))
+        glBufferData(GL_ARRAY_BUFFER, uploaded, s_imm_verts, GL_STREAM_DRAW);
+    gRenderStats.bufferUploadCalls += uploaded != 0;
+    gRenderStats.bufferUploadBytes += uploaded;
+    if (uploaded)
+        gRenderStats.verticesUploaded += draw_cnt;
 
     glEnableVertexAttribArray(ATTRIB_POSITION);
     glVertexAttribPointer(ATTRIB_POSITION,  3, GL_FLOAT, GL_FALSE, STRIDE, (void*)(0*sizeof(float)));
@@ -1221,8 +1374,8 @@ void glEnd(void) {
     glVertexAttribPointer(ATTRIB_COLOR,     4, GL_FLOAT, GL_FALSE, STRIDE, (void*)(6*sizeof(float)));
     glEnableVertexAttribArray(ATTRIB_TEXCOORD0);
     glVertexAttribPointer(ATTRIB_TEXCOORD0, 2, GL_FLOAT, GL_FALSE, STRIDE, (void*)(10*sizeof(float)));
-    glEnableVertexAttribArray(ATTRIB_TEXCOORD1);
-    glVertexAttribPointer(ATTRIB_TEXCOORD1, 2, GL_FLOAT, GL_FALSE, STRIDE, (void*)(12*sizeof(float)));
+    glDisableVertexAttribArray(ATTRIB_TEXCOORD1);
+    glVertexAttrib2f(ATTRIB_TEXCOORD1, 0, 0);
 
     // Force use_color_array = true for immediate mode (we baked per-vertex color).
     // Also force texcoord[0] array enabled so the shader uses the texture when one
@@ -1236,7 +1389,12 @@ void glEnd(void) {
     s_ca_color.enabled = saved_use_color;
     s_ca_texcoord[0].enabled = saved_tex0_enabled;
 
-    REAL_glDrawArrays(draw_prim, 0, draw_cnt);
+    if (quads) {
+        REAL_glDrawElements(GL_TRIANGLES, quadCount * 6, GL_UNSIGNED_SHORT, 0);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+    } else {
+        REAL_glDrawArrays(draw_prim, 0, draw_cnt);
+    }
     gRenderStats.drawCalls++;
 
     disable_vertex_attribs();
