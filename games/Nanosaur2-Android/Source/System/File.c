@@ -213,9 +213,7 @@ void ReadLevelMetadata(void)
 		return;
 	}
 	SDL_memcpy(json, *hand, (size_t) size);
-	if (!IsMetadataJSONWellFormed(json) || !PangeaLevelMetadataJSONIsValid(json, (size_t)size, "nanosaur2") || json[0] != '{' ||
-		!strstr(json, "\"schemaVersion\":1,\"game\":\"nanosaur2\"") ||
-		!strstr(json, "\"properties\":{"))
+	if (!IsMetadataJSONWellFormed(json) || !PangeaLevelMetadataJSONIsValid(json, (size_t)size, "nanosaur2"))
 	{
 		SafeDisposePtr(json);
 		ReleaseResource(hand);
@@ -652,6 +650,8 @@ OSErr LoadPrefs(void)
 	OSErr iErr = LoadUserDataFile(PREFS_FILENAME, PREFS_MAGIC, sizeof(gGamePrefs), (Ptr) &gGamePrefs);
 
 	SDL_memcpy(&gDiskShadowPrefs, &gGamePrefs, sizeof(PrefsType));
+	if (!IsStereoAnaglyph())
+		gGamePrefs.stereoGlassesMode = STEREO_GLASSES_MODE_OFF;
 
 	return iErr;
 }

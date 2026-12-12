@@ -12,6 +12,16 @@
 
 #include "game.h"
 #include "profiling.h"
+#if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
+#include "LegacyGLDepthProbe.h"
+static LegacyGLDepthProbe gLensFlareDepthProbe[2];
+
+void DisposeLensFlareDepthProbe(void)
+{
+	LegacyGLDepthProbeDispose(&gLensFlareDepthProbe[0]);
+	LegacyGLDepthProbeDispose(&gLensFlareDepthProbe[1]);
+}
+#endif
 
 
 /****************************/
@@ -108,8 +118,8 @@ OGLVector3D		axis,lookAtVector,sunVector;
 OGLColorRGBA	transColor = {1,1,1,1};
 int				px,py,pw,ph;
 
-static Boolean	sunBlocked = false;
-static float	sunFade = 1;
+Boolean	sunBlocked = false;
+static float	sunFadeByEye[2] = {1, 1};
 const  float	sunFadeSpeed = 8;
 
 	(void) theNode;
@@ -119,6 +129,9 @@ const  float	sunFadeSpeed = 8;
 
 	if (gSlowCPU)					// no lens flares if slow
 		return;
+
+	int eye = gGamePrefs.anaglyph && gAnaglyphPass == 1;
+	float sunFade = sunFadeByEye[eye];
 
 
 			/* CALC SUN COORD */
@@ -153,6 +166,7 @@ const  float	sunFadeSpeed = 8;
 			/* CALC SCREEN COORDINATE OF LIGHT */
 
 	OGLPoint3D_Transform(&gSunCoord, &gWorldToWindowMatrix, &sunScreenCoord);
+	OGL_GetCurrentViewport(&px, &py, &pw, &ph);
 
 
 				/*************************/
@@ -168,13 +182,13 @@ const  float	sunFadeSpeed = 8;
 	{
 				/* SEE IF CENTER IS BLOCKED */
 
-		if ((gGameFrameNum % 8) == 0)		// this is super expensive, so don't update gSunBlocked too often
-		{
-			y2 = gGameWindowHeight - y2;					// flip y since 0,0 is bottom left
-			GLfloat	zbuffer;								// read z-buffer to see if flare is blocked
-			glReadPixels(x2, y2, 1,1, GL_DEPTH_COMPONENT, GL_FLOAT, &zbuffer);
-			sunBlocked = (zbuffer < .998f);
-		}
+		const GLint viewport[4] = {px, py, pw, ph};
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+		sunBlocked = GLES3_IsDepthBlocked(eye, viewport, x2, gGameWindowHeight - 1 - y2, .998f, gGameFrameNum % 8 == 0);
+#else
+		sunBlocked = LegacyGLDepthProbeBlocked(&gLensFlareDepthProbe[eye], viewport,
+			x2, gGameWindowHeight - 1 - y2, .998f, gGameFrameNum % 8 == 0);
+#endif
 	}
 	else
 	{
@@ -186,7 +200,7 @@ const  float	sunFadeSpeed = 8;
 		sunFade -= sunFadeSpeed * gFramesPerSecondFrac;
 		if (sunFade <= 0)
 		{
-			sunFade = 0;
+			sunFadeByEye[eye] = 0;
 			return;
 		}
 	}
@@ -195,11 +209,11 @@ const  float	sunFadeSpeed = 8;
 		sunFade += sunFadeSpeed * gFramesPerSecondFrac;
 		sunFade = SDL_min(1.0f, sunFade);
 	}
+	sunFadeByEye[eye] = sunFade;
 #endif
 
 			/* CALC CENTER OF VIEWPORT */
 
-	OGL_GetCurrentViewport(&px, &py, &pw, &ph);
 	float cx = pw/2 + px;
 	float cy = ph/2 + py;
 

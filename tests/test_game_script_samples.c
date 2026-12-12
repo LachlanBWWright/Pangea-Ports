@@ -429,6 +429,8 @@ static void test_public_object_lifecycle(const GameSampleCase* game)
 	assert(PangeaScript_AssociateObjectSource(firstHandle, &sourceIdentity) == PANGEA_SCRIPT_OK);
 	PangeaScriptFrameContext frame = {.levelNum = 4, .frameNum = 1};
 	assert(PangeaScript_CallObjectEvent(firstHandle, &frame, "spawn") == PANGEA_SCRIPT_OK);
+	for (frame.frameNum = 1; frame.frameNum <= PANGEA_SCRIPT_LIFECYCLE_TRACE_CAPACITY; frame.frameNum++)
+		assert(PangeaScript_CallObjectEvent(firstHandle, &frame, "update") == PANGEA_SCRIPT_OK);
 	assert(PangeaScript_ApplyObjectLifecycle(firstHandle, &frame, PANGEA_SCRIPT_OBJECT_STREAM_OUT) == PANGEA_SCRIPT_OK);
 	assert(!PangeaScript_ObjectExists(firstHandle));
 

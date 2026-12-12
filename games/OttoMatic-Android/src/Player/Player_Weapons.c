@@ -1225,6 +1225,7 @@ int OttoScript_ProbeDartWeaponJS(void)
 {
 	ObjNode *target = NULL;
 	ObjNode *weapon;
+	WeaponInventoryType savedInventory[MAX_INVENTORY_SLOTS];
 	OGLPoint3D where;
 	float damage;
 	float savedRotation;
@@ -1246,6 +1247,8 @@ int OttoScript_ProbeDartWeaponJS(void)
 	savedInventory = gPlayerInfo.weaponInventory[0];
 	gPlayerInfo.weaponInventory[0] = (WeaponInventoryType){WEAPON_TYPE_DART, 2};
 	gPlayerInfo.objNode->Rot.y = atan2f(-where.x + gPlayerInfo.coord.x, -where.z + gPlayerInfo.coord.z);
+	memcpy(savedInventory, gPlayerInfo.weaponInventory, sizeof savedInventory);
+	IncWeaponQuantity(WEAPON_TYPE_DART, 2);
 	ThrowDart(gPlayerInfo.objNode);
 	gPlayerInfo.objNode->Rot.y = savedRotation;
 	gPlayerInfo.weaponInventory[0] = savedInventory;
@@ -1261,6 +1264,7 @@ int OttoScript_ProbeDartWeaponJS(void)
 int OttoScript_ProbeSuperNovaWeaponJS(void)
 {
 	ObjNode *target = NULL;
+	WeaponInventoryType savedInventory[MAX_INVENTORY_SLOTS];
 	OGLPoint3D originalCoord;
 	OGLPoint3D probeCoord;
 	Boolean dischargeAborted;

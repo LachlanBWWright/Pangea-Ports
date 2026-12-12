@@ -133,6 +133,10 @@ void InitInput(void)
 
 void UpdateInput(void)
 {
+#ifdef __EMSCRIPTEN__
+	if (gEmscriptenQuitRequested && !gSkipToLevel)
+		CleanQuit();
+#endif
 
 	gTextInput[0] = '\0';
 

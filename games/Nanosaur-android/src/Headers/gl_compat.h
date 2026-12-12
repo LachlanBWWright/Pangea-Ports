@@ -219,6 +219,14 @@ void glDrawArrays(GLenum mode, GLint first, GLsizei count);
 
 // Draw cache management
 void COMPAT_GL_InvalidateCachePtr(const void *ptr);
+void COMPAT_GL_SetReflectionMap(const float* object, const float* normal, const float* camera);
+void COMPAT_GL_ActiveTexture(GLenum unit);
+void COMPAT_GL_BindTexture(GLenum target, GLuint texture);
+void COMPAT_GL_DeleteTextures(GLsizei count, const GLuint* textures);
+GLuint COMPAT_GL_CurrentTexture2D(void);
+#define glActiveTexture COMPAT_GL_ActiveTexture
+#define glBindTexture COMPAT_GL_BindTexture
+#define glDeleteTextures COMPAT_GL_DeleteTextures
 
 // Enable/Disable intercepted for lighting/fog/alpha-test/texgen state tracking
 void glEnable(GLenum cap);

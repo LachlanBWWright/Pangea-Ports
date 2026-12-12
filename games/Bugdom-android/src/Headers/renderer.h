@@ -198,6 +198,8 @@ void Render_SubmitMesh(
 void Render_InvalidateMeshCachePtr(const void* ptr);
 
 void Render_InvalidateMeshCacheForMesh(const TQ3TriMeshData* mesh);
+void Render_DisposeMesh(TQ3TriMeshData* mesh);
+void Render_DisposeMeshFile(TQ3MetaFile* file);
 
 #pragma mark -
 

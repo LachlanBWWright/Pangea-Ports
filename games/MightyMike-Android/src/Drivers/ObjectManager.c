@@ -739,7 +739,7 @@ void DumpUpdateRegions(void)
 
 void InitYOffset(ObjNode* objNode, long yOffset)
 {
-	objNode->YOffset.L = objNode->OldYOffset.L = yOffset << 16;
+	objNode->YOffset.L = objNode->OldYOffset.L = yOffset * 65536;
 }
 
 

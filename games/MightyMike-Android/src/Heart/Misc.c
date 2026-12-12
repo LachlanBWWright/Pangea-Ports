@@ -473,19 +473,14 @@ Ptr		packetStart,srcPtr;
 
 void RLW_Expand(short fRefNum, unsigned short *output, long sourceSize)
 {
-uint16_t	*srcOriginalPtr,*sourcePtr;
-uint8_t		*lengthPtr;
+uint8_t		*srcOriginalPtr,*sourcePtr;
 uint16_t	runCount,seed;
 long		buffSize;
 long		numToRead;
 
 				/* GET MEMORY FOR SOURCE DATA */
 
-	srcOriginalPtr = (unsigned short *)&gRLBDecompBuffer[0];
-
-//	srcOriginalPtr = (unsigned short *)AllocPtr(DECOMP_PACKET_SIZE);
-//	if (srcOriginalPtr == nil)
-//		DoFatalAlert("Couldnt allocate memory for RLW unpack buffer!");
+	srcOriginalPtr = gRLBDecompBuffer;
 
 				/* READ FIRST SOURCE PACKET */
 
@@ -496,9 +491,7 @@ long		numToRead;
 
 	while (sourceSize > 0)
 	{
-		lengthPtr = (unsigned char *)sourcePtr;
-		runCount = *lengthPtr++;							// get length byte
-		sourcePtr = (unsigned short *)lengthPtr;
+		runCount = *sourcePtr++;
 		sourceSize--;
 		if (--buffSize == 0)								// see if need to refill buffer
 		{
@@ -519,7 +512,8 @@ long		numToRead;
 				sourcePtr = srcOriginalPtr;
 				buffSize = DECOMP_PACKET_SIZE;
 			}
-			seed = *sourcePtr++;							// get the packed seed
+			SDL_memcpy(&seed, sourcePtr, sizeof(seed));
+			sourcePtr += sizeof(seed);
 			sourceSize -= 2;
 			if ((buffSize -= 2) == 0)						// see if need to refill buffer
 			{
@@ -550,7 +544,8 @@ long		numToRead;
 					sourcePtr = srcOriginalPtr;
 					buffSize = DECOMP_PACKET_SIZE;
 				}
-				*output++ = *sourcePtr++;
+				SDL_memcpy(output++, sourcePtr, sizeof(*output));
+				sourcePtr += sizeof(*output);
 				sourceSize-=2;
 				if ((buffSize -= 2) == 0)						// see if need to refill buffer
 				{
@@ -563,7 +558,6 @@ long		numToRead;
 		}
 	}
 
-//	DisposPtr((Ptr)srcOriginalPtr);
 }
 
 

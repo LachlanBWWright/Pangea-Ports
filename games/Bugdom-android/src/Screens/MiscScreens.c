@@ -252,7 +252,7 @@ int curState = kPauseChoice_Resume;
 			/* FREE MESH/TEXTURES */
 
 	glDeleteTextures(NUM_PAUSE_TEXTURES, textures);
-	Q3TriMeshData_Dispose(gPauseQuad);
+	Render_DisposeMesh(gPauseQuad);
 	gPauseQuad = nil;
 
 			/* HANDLE RESULT */

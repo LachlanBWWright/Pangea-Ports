@@ -11,6 +11,7 @@
 /****************************/
 
 #include "game.h"
+#include "RenderBuffer.h"
 #include <stdlib.h>
 #include "profiling.h"
 
@@ -157,6 +158,7 @@ static TQ3TriMeshData*	gInfobarTopMesh = nil;
 static TQ3TriMeshData*	gInfobarBottomMesh = nil;
 
 static uint32_t*	gInfobarTexture = nil;
+static uint32_t*	gUploadedInfobarTexture = nil;
 static GLuint		gInfobarTextureName = 0;
 static Rect			gInfobarTextureDirtyRect;
 static Boolean		gInfobarTextureIsDirty = true;
@@ -221,6 +223,11 @@ TerrainItemEntryType	*itemPtr;
 
 void DisposeInfobarTexture(void)
 {
+	if (gUploadedInfobarTexture)
+	{
+		DisposePtr((Ptr)gUploadedInfobarTexture);
+		gUploadedInfobarTexture = nil;
+	}
 	if (gInfobarTexture)
 	{
 		DisposePtr((Ptr) gInfobarTexture);
@@ -235,13 +242,13 @@ void DisposeInfobarTexture(void)
 
 	if (gInfobarTopMesh)
 	{
-		Q3TriMeshData_Dispose(gInfobarTopMesh);
+		Render_DisposeMesh(gInfobarTopMesh);
 		gInfobarTopMesh = nil;
 	}
 
 	if (gInfobarBottomMesh)
 	{
-		Q3TriMeshData_Dispose(gInfobarBottomMesh);
+		Render_DisposeMesh(gInfobarBottomMesh);
 		gInfobarBottomMesh = nil;
 	}
 
@@ -263,7 +270,9 @@ void InitInfobar(void)
 
 			/* CREATE TEXTURE BUFFER */
 
-	gInfobarTexture = (uint32_t*) NewPtrClear(sizeof(uint32_t) * 1024 * 128);
+	const int textureBytes = sizeof(uint32_t) * INFOBAR_TEXTURE_WIDTH * INFOBAR_TEXTURE_HEIGHT;
+	gInfobarTexture = (uint32_t*) NewPtrClear(textureBytes);
+	gUploadedInfobarTexture = (uint32_t*) AllocPtr(textureBytes);
 
 			/* DO TOP */
 
@@ -285,6 +294,8 @@ void InitInfobar(void)
 			kRendererTextureFlags_ClampBoth
 	);
 	CHECK_GL_ERROR();
+	SDL_memcpy(gUploadedInfobarTexture, gInfobarTexture, textureBytes);
+	gInfobarTextureIsDirty = false;
 
 			/* CREATE TOP MESH */
 
@@ -1307,6 +1318,30 @@ int		w,x;
 }
 
 
+static void UploadInfobarDamage(void)
+{
+	int x = gInfobarTextureDirtyRect.left;
+	int y = gInfobarTextureDirtyRect.top;
+	int width = gInfobarTextureDirtyRect.right - x;
+	int first = 0;
+	int end = gInfobarTextureDirtyRect.bottom - y;
+	if (width <= 0 || end <= 0)
+		return;
+
+	const uint32_t* pixels = GetInfobarTextureOffset(x, y);
+	uint32_t* previous = gUploadedInfobarTexture + (pixels - gInfobarTexture);
+	size_t strideBytes = INFOBAR_TEXTURE_WIDTH * sizeof(*pixels);
+	size_t rowBytes = width * sizeof(*pixels);
+	RenderBuffer_TrimUnchangedRange(pixels, previous, strideBytes, rowBytes, &first, &end);
+	if (first == end)
+		return;
+
+	Render_UpdateTexture(gInfobarTextureName, x, y + first, width, end - first,
+		GL_RGBA, GL_UNSIGNED_BYTE, pixels + first * INFOBAR_TEXTURE_WIDTH, INFOBAR_TEXTURE_WIDTH);
+	for (int row = first; row < end; row++)
+		SDL_memcpy(previous + row * INFOBAR_TEXTURE_WIDTH, pixels + row * INFOBAR_TEXTURE_WIDTH, rowBytes);
+}
+
 void SubmitInfobarOverlay(void)
 {
 	if (!gInfobarTextureName)
@@ -1315,16 +1350,7 @@ void SubmitInfobarOverlay(void)
 	// If the screen port has dirty pixels ("damaged"), update the texture
 	if (gInfobarTextureIsDirty)
 	{
-		Render_UpdateTexture(
-				gInfobarTextureName,
-				gInfobarTextureDirtyRect.left,
-				gInfobarTextureDirtyRect.top,
-				gInfobarTextureDirtyRect.right - gInfobarTextureDirtyRect.left,
-				gInfobarTextureDirtyRect.bottom - gInfobarTextureDirtyRect.top,
-				GL_RGBA,
-				GL_UNSIGNED_BYTE,
-				GetInfobarTextureOffset(gInfobarTextureDirtyRect.left, gInfobarTextureDirtyRect.top),
-				INFOBAR_TEXTURE_WIDTH);
+		UploadInfobarDamage();
 
 		// Clear damage
 		gInfobarTextureIsDirty = false;

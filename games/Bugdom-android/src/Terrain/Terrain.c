@@ -41,9 +41,28 @@ static void BuildSuperTileLOD(SuperTileMemoryType *superTilePtr, short lod);
 #define	ITEM_WINDOW		1			// # supertiles for item add window (must be integer)
 #define	OUTER_SIZE		0.6f		// size of border out of add window for delete window (can be float)
 
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+#include "RenderTexturePixels.h"
+#define TILE_TEXTURE_INTERNAL_FORMAT	GL_RGBA
+#define TILE_TEXTURE_FORMAT				GL_RGBA
+#define TILE_TEXTURE_TYPE				GL_UNSIGNED_SHORT_5_5_5_1
+#else
 #define TILE_TEXTURE_INTERNAL_FORMAT	GL_RGB
 #define TILE_TEXTURE_FORMAT				GL_BGRA_EXT
 #define TILE_TEXTURE_TYPE				GL_UNSIGNED_SHORT_1_5_5_5_REV
+#endif
+
+static const uint16_t* GetSupertileUploadPixels(const uint16_t* pixels, int size)
+{
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+	static uint16_t packed[SUPERTILE_TEXSIZE_MAX * SUPERTILE_TEXSIZE_MAX];
+	RenderTexture_Opaque1555To5551(packed, pixels, (size_t)size * size);
+	return packed;
+#else
+	(void)size;
+	return pixels;
+#endif
+}
 
 
 /**********************/
@@ -459,7 +478,7 @@ retryParseLODPref:
 						size,
 						TILE_TEXTURE_FORMAT,
 						TILE_TEXTURE_TYPE,
-						superTile->textureData[layer][lod],
+						GetSupertileUploadPixels(superTile->textureData[layer][lod], size),
 						kRendererTextureFlags_ClampBoth
 				);
 				CHECK_GL_ERROR();
@@ -539,7 +558,7 @@ int		numLayers;
 
 				/* NUKE TRIMESH DATA */
 
-			Q3TriMeshData_Dispose(gSuperTileMemoryList[i].triMeshDataPtrs[layer]);
+			Render_DisposeMesh(gSuperTileMemoryList[i].triMeshDataPtrs[layer]);
 			gSuperTileMemoryList[i].triMeshDataPtrs[layer] = nil;
 		}
 	}
@@ -991,7 +1010,7 @@ static TQ3Vector3D	faceNormal[NUM_TRIS_IN_SUPERTILE];
 					gTextureSizePerLOD[0],
 					TILE_TEXTURE_FORMAT,
 					TILE_TEXTURE_TYPE,
-					superTilePtr->textureData[layer][0],
+					GetSupertileUploadPixels(superTilePtr->textureData[layer][0], gTextureSizePerLOD[0]),
 					0);
 		}
 
@@ -1080,7 +1099,7 @@ static void BuildSuperTileLOD(SuperTileMemoryType *superTilePtr, short lod)
 				gTextureSizePerLOD[lod],
 				TILE_TEXTURE_FORMAT,
 				TILE_TEXTURE_TYPE,
-				newBuffer,
+				GetSupertileUploadPixels(newBuffer, gTextureSizePerLOD[lod]),
 				0);
 	}
 }

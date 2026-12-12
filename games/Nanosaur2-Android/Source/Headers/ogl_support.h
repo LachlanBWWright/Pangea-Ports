@@ -14,7 +14,6 @@ enum
 	STEREO_GLASSES_MODE_OFF = 0,
 	STEREO_GLASSES_MODE_ANAGLYPH_COLOR,
 	STEREO_GLASSES_MODE_ANAGLYPH_MONO,
-	STEREO_GLASSES_MODE_SHUTTER
 };
 
 
@@ -296,7 +295,6 @@ void OGL_Camera_SetPlacementAndUpdateMatrices(int camNum);
 void OGL_Texture_SetOpenGLTexture(GLuint textureName);
 GLuint OGL_TextureMap_Load(void *imageMemory, int width, int height, GLint destFormat, GLint srcFormat, GLint dataType);
 GLuint OGL_TextureMap_LoadImageFile(const char* path, int* outWidth, int* outHeight, int* outHasAlpha);
-void OGL_RAMTextureHasChanged(GLuint textureName, short width, short height, uint32_t *pixels);
 GLenum OGL_CheckError_Impl(const char* file, int line);
 #define OGL_CheckError() OGL_CheckError_Impl(__FILE__, __LINE__)
 void OGL_GetCurrentViewport(int *x, int *y, int *w, int *h, Byte whichPane);

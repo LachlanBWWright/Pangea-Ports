@@ -200,7 +200,7 @@ QD3DSetupOutputType	*data;
 
 	if (gPillarboxMesh)
 	{
-		Q3TriMeshData_Dispose(gPillarboxMesh);
+		Render_DisposeMesh(gPillarboxMesh);
 		gPillarboxMesh = nil;
 	}
 
@@ -580,7 +580,7 @@ void QD3D_UpdateDebugTextMesh(const char* text)
 	{
 		if (gDebugTextMesh)
 		{
-			Q3TriMeshData_Dispose(gDebugTextMesh);
+			Render_DisposeMesh(gDebugTextMesh);
 			gDebugTextMesh = nil;
 		}
 		return;

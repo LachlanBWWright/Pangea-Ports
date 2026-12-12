@@ -6,6 +6,7 @@
 #if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
 
 #include "game.h"
+#include <GLES3/gl3.h>
 #include <string.h>
 #include <math.h>
 #ifdef __EMSCRIPTEN__
@@ -23,6 +24,23 @@
 #undef glGetBooleanv
 #undef glBlendFunc
 #undef glDepthMask
+#undef glDrawArrays
+#include "GLDepthProbe.h"
+
+static GLDepthProbe gDepthProbe[2];
+static GLboolean gDepthMask = GL_TRUE;
+
+GLboolean CompatGL_IsDepthBlocked(const GLint viewport[4], GLint x, GLint y, GLfloat depth)
+{
+    int eye = gGamePrefs.anaglyph && gAnaglyphPass == 1;
+    return GLDepthProbeBlocked(&gDepthProbe[eye], viewport, x, y, depth, GL_TRUE, gDepthMask);
+}
+
+void CompatGL_DisposeDepthProbe(void)
+{
+    GLDepthProbeDispose(&gDepthProbe[0]);
+    GLDepthProbeDispose(&gDepthProbe[1]);
+}
 
 // ── Direct WebGL calls ────────────────────────────────────────────────────────
 // When LEGACY_GL_EMULATION is active, Emscripten hooks glEnable/glDisable with
@@ -120,7 +138,6 @@ static float gAlphaRef = 0.0f;
 // Track blend func state for glGetIntegerv compat
 static GLenum gBlendSrc = GL_ONE;
 static GLenum gBlendDst = GL_ZERO;
-static GLboolean gDepthMask = GL_TRUE;
 
 // Helper to multiply two 4x4 column-major matrices: out = a * b
 // OpenGL stores matrices in column-major order: element (row, col) is at index [col*4+row].

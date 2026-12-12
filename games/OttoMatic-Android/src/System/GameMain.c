@@ -233,10 +233,6 @@ static void PlayGame(void)
 
 		InitArea();
 
-#ifdef PANGEA_ENABLE_SCRIPTING
-		OttoScript_OnLevelLoad(gLevelNum);
-#endif
-
 
 			/***********/
 	        /* PLAY IT */
@@ -947,6 +943,9 @@ DeformationType		defData;
 	InitEffects();
 	InitVaporTrails();
 	InitItemsManager();
+#ifdef PANGEA_ENABLE_SCRIPTING
+	OttoScript_OnLevelLoad(gLevelNum);
+#endif
 	InitSky();
 
 

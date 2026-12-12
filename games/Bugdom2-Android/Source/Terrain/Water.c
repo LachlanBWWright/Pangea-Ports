@@ -334,6 +334,10 @@ float					minX,minY,minZ,maxX,maxY,maxZ;
 		gWaterTriMeshData[f].numPoints 					= numNubs+1;					// +1 is to include the extra center point
 		gWaterTriMeshData[f].numTriangles 				= numNubs;
 
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+		GLES3_InvalidateCachePtr(gWaterTriMeshData[f].points);
+		GLES3_InvalidateCachePtr(gWaterTriMeshData[f].triangles);
+#endif
 
 				/* BUILD TRIANGLE INFO */
 
@@ -444,10 +448,8 @@ float	ud1, uv1, ud2, uv2;
 				glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
 #if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
-			/* Water UVs are scrolled every frame and Y coords may be raised by gameplay; evict stale cache entries. */
 			GLES3_InvalidateCachePtr(gWaterTriMeshData[f].uvs[0]);
 			GLES3_InvalidateCachePtr(gWaterTriMeshData[f].uvs[1]);
-			GLES3_InvalidateCachePtr(gWaterTriMeshData[f].points);
 #endif
 			MO_DrawGeometry_VertexArray(&gWaterTriMeshData[f]);
 			gNumWaterDrawn++;
@@ -511,6 +513,9 @@ float		fps = gFramesPerSecondFrac;
 		}
 
 		gWaterBBox[f].max.y = y;					// update bbox
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+		GLES3_InvalidateCachePtr(gWaterTriMeshData[f].points);
+#endif
 	}
 }
 
@@ -533,6 +538,9 @@ void ResetRisingWater(void)
 		}
 
 		gWaterBBox[f].max.y = y;					// update bbox
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+		GLES3_InvalidateCachePtr(gWaterTriMeshData[f].points);
+#endif
 	}
 }
 

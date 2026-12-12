@@ -352,6 +352,8 @@
         fenceControl.checked = Module.ccall('BF_GetFenceCollision', 'number', [], []) === 1;
         fenceControl.disabled = false;
         stabilizeStartupCanvasSize();
+        document.getElementById('chk-fence').checked =
+          Module.ccall('BF_GetFenceCollision', 'number', [], []) === 1;
         console.log('[BillyFrontier] Runtime initialized');
         var el = document.getElementById('status-text');
         if (el) el.textContent = 'Starting game\u2026';
@@ -502,7 +504,7 @@
     });
 
     document.getElementById('chk-fence').addEventListener('change', function() {
-      if (typeof Module.ccall === 'function') {
+      if (window.PangeaGame) {
         Module.ccall('BF_SetFenceCollision', null, ['number'], [this.checked ? 1 : 0]);
       }
     });

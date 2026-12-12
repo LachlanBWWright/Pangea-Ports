@@ -133,7 +133,7 @@ void OGL_Boot(void)
 			/* GET GL PROCEDURES */
 			// Necessary on Windows
 
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
 	gGlActiveTextureProc       = (PFNGLACTIVETEXTUREPROC)          SDL_GL_GetProcAddress("glActiveTexture");
 	GAME_ASSERT(gGlActiveTextureProc);
 	gGlClientActiveTextureProc = (PFNGLCLIENTACTIVETEXTUREARBPROC) glClientActiveTexture;
@@ -253,6 +253,11 @@ void OGL_DisposeWindowSetup(OGLSetupOutputType *outputPtr)
 {
 	if (gAGLContext)
 	{
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+		GLES3_DisposeDepthProbe();
+#else
+		DisposeLensFlareDepthProbe();
+#endif
 		SDL_GL_DestroyContext(gAGLContext);						// nuke the AGL context
 		gAGLContext = NULL;
 	}
@@ -865,7 +870,7 @@ GLuint	textureName;
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
 	// GLES3/WebGL2: convert legacy 16-bit ARGB1555 to 32-bit RGBA8 before upload
 	if (dataType == GL_UNSIGNED_SHORT_1_5_5_5_REV)
 	{

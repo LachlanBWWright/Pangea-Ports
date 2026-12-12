@@ -1837,6 +1837,18 @@ static Boolean GetURLParamString(const char* name, char* buf, int bufLen)
 	return found != 0;
 }
 
+static int GetDirectGameMode(void)
+{
+	char mode[32];
+	if (!GetURLParamString("mode", mode, sizeof(mode))) return GAME_MODE_PRACTICE;
+	if (strcmp(mode, "race") == 0) return GAME_MODE_MULTIPLAYERRACE;
+	if (strcmp(mode, "tag1") == 0) return GAME_MODE_TAG1;
+	if (strcmp(mode, "tag2") == 0) return GAME_MODE_TAG2;
+	if (strcmp(mode, "survival") == 0) return GAME_MODE_SURVIVAL;
+	if (strcmp(mode, "capture") == 0) return GAME_MODE_CAPTUREFLAG;
+	return GAME_MODE_PRACTICE;
+}
+
 /**************** GAME MAIN: READ URL PARAMS FOR EMSCRIPTEN *****************/
 //
 // Called once at startup in WASM mode BEFORE GameMain().
@@ -1901,8 +1913,6 @@ void GameMain_InitEmscripten(void)
 
 	int track = GetURLParamInt("track", 1);		// 1-based track number
 	int car   = GetURLParamInt("car", 0);		// 1-based car (0 = default)
-	char modeBuf[32];
-	Boolean hasMode = GetURLParamString("mode", modeBuf, sizeof(modeBuf));
 
 	// Fence collision disable param
 	int noFence = GetURLParamInt("noFenceCollision", 0);
@@ -1924,7 +1934,7 @@ void GameMain_InitEmscripten(void)
 	gTrackNum = (track - 1);
 	if (gTrackNum < 0 || gTrackNum >= NUM_TRACKS)
 		gTrackNum = 0;
-	if (!gNetGameInProgress && !hasMode)
+	if (!gNetGameInProgress)
 	{
 		gGameMode = GAME_MODE_PRACTICE;
 	}

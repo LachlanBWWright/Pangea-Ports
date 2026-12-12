@@ -1396,7 +1396,10 @@ static PangeaScriptStatus Bugdom2Script_SpawnNativeCallback(const char* id, floa
 
 	if (strcmp(id, "bugdom2.powerup") == 0)
 	{
-		int powKind = params[0] >= 0 ? params[0] : 0;
+		const int powKind = params[0];
+		if (powKind < POW_KIND_HEALTH || powKind > POW_KIND_SHIELD || powKind == POW_KIND_BUDDYBUG)
+			return PANGEA_SCRIPT_BAD_ARGUMENT;
+
 		OGLPoint3D where = { x, y, z };
 		ObjNode* pow = MakePOW(powKind, &where);
 		if (!pow)

@@ -117,6 +117,7 @@ endif()
 # DEPENDENCIES
 #------------------------------------------------------------------------------
 
+list(PREPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/../../shared/cmake")
 add_subdirectory(extern/Pomme)
 
 if(PANGEA_ENABLE_SCRIPTING)
@@ -146,7 +147,8 @@ list(APPEND GAME_SOURCES
 	${CMAKE_SOURCE_DIR}/../../shared/render/RenderPolicy.c
 	${CMAKE_SOURCE_DIR}/../../shared/render/RenderPolicy.h
 	${CMAKE_SOURCE_DIR}/../../shared/render/RenderGeometry.c
-	${CMAKE_SOURCE_DIR}/../../shared/render/RenderGeometry.h)
+	${CMAKE_SOURCE_DIR}/../../shared/render/RenderGeometry.h
+	${CMAKE_SOURCE_DIR}/../../shared/render/modern_gl.c)
 
 # Make source groups match file tree
 source_group(TREE ${GAME_SRCDIR} PREFIX "" FILES ${GAME_LOCAL_SOURCES})
@@ -173,6 +175,8 @@ endif()
 target_include_directories(${GAME_TARGET} PRIVATE ${GAME_SRCDIR}/Headers)
 target_include_directories(${GAME_TARGET} PRIVATE ${CMAKE_SOURCE_DIR}/../../shared/metadata)
 target_include_directories(${GAME_TARGET} PRIVATE ${CMAKE_SOURCE_DIR}/../../shared/render)
+target_include_directories(${GAME_TARGET} PRIVATE ${CMAKE_SOURCE_DIR}/../../shared/android)
+target_compile_definitions(${GAME_TARGET} PRIVATE PANGEA_MODERN_GL_OTTO_STATE=1)
 if(PANGEA_ENABLE_SCRIPTING)
 	target_include_directories(${GAME_TARGET} PRIVATE
 		${GAME_SRCDIR}/Scripting
@@ -323,7 +327,7 @@ endif()
 
 # On Android, link OpenGL ES
 if(ANDROID)
-	target_link_libraries(${GAME_TARGET} PRIVATE GLESv2 EGL)
+	target_link_libraries(${GAME_TARGET} PRIVATE GLESv3 EGL)
 endif()
 
 if(PANGEA_ENABLE_SCRIPTING)

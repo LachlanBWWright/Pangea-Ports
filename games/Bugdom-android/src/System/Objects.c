@@ -201,7 +201,8 @@ Byte	group,type;
 #if PANGEA_SAFE_ITEM_LOADING
 	if (newObjDef->group == MODEL_GROUP_LEVELSPECIFIC)
 		newObjDef->group = gActiveItemModelGroup;
-	else if (newObjDef->group == MODEL_GROUP_LEVELSPECIFIC2)
+	else if (newObjDef->group == MODEL_GROUP_LEVELSPECIFIC2
+		&& gActiveItemModelGroup >= MODEL_GROUP_LEVEL_BANK_BASE)
 		newObjDef->group = gActiveItemModelGroup + 1;
 #endif
 
@@ -651,7 +652,7 @@ void DeleteObject(ObjNode	*theNode)
 		// If the node has ownership of this mesh's memory, dispose of it
 		if (theNode->OwnsMeshMemory[i])
 		{
-			Q3TriMeshData_Dispose(theNode->MeshList[i]);
+			Render_DisposeMesh(theNode->MeshList[i]);
 		}
 
 		theNode->MeshList[i] = nil;

@@ -397,6 +397,11 @@ Boolean AddBasicPlant(TerrainItemEntryType *itemPtr, long  x, long z)
 ObjNode	*newObj;
 int		type = itemPtr->parm[0];
 uint32_t flags = gAutoFadeStatusBits;
+static const short modelLevels[] =
+{
+	LEVEL_NUM_FARM, LEVEL_NUM_JUNGLE, LEVEL_NUM_JUNGLE, LEVEL_NUM_JUNGLE,
+	LEVEL_NUM_CLOUD, LEVEL_NUM_CLOUD, LEVEL_NUM_CLOUD, LEVEL_NUM_FIREICE, LEVEL_NUM_FIREICE,
+};
 
 	switch(type)
 	{
@@ -450,7 +455,7 @@ uint32_t flags = gAutoFadeStatusBits;
 				break;
 
 		default:
-				DoFatalAlert("AddBasicPlant: bad type");
+				return false;
 	}
 
 	gNewObjectDefinition.group 		= GetOttoPlantModelGroup(type);
@@ -664,6 +669,11 @@ static const short types[] =
 	FIREICE_ObjType_IcePost,
 
 	BRAINBOSS_ObjType_FencePost,
+};
+static const short modelLevels[] =
+{
+	LEVEL_NUM_FARM, LEVEL_NUM_FARM, LEVEL_NUM_JUNGLE, LEVEL_NUM_APOCALYPSE,
+	LEVEL_NUM_CLOUD, LEVEL_NUM_FIREICE, LEVEL_NUM_FIREICE, LEVEL_NUM_BRAINBOSS,
 };
 
 	gNewObjectDefinition.group 		= GetOttoPostModelGroup(type);

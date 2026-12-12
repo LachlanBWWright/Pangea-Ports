@@ -97,14 +97,6 @@ else()
 	message("Building SDL3 from source: " ${SDL3_DIR})
 	set(_sdl3_binary_dir "${CMAKE_BINARY_DIR}/extern/SDL")
 	add_subdirectory("${SDL3_DIR}" "${_sdl3_binary_dir}" EXCLUDE_FROM_ALL)
-	# SDL3 writes SDL3Config.cmake into its binary directory during configure.
-	# Update SDL3_DIR so that subsequent find_package(SDL3) calls in
-	# subdirectories (e.g. Pomme) can locate those generated config files.
-	set(SDL3_DIR "${_sdl3_binary_dir}" CACHE PATH "" FORCE)
-	# Android toolchain sets CMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ONLY. set(CACHE FORCE)
-	# does NOT update the local variable, so we must explicitly use the binary path
-	# so that Pomme's find_package(SDL3) can locate SDL3Config.cmake.
-	list(APPEND CMAKE_FIND_ROOT_PATH "${_sdl3_binary_dir}")
 	unset(_sdl3_binary_dir)
 endif()
 
@@ -116,10 +108,10 @@ endif()
 # Pomme::QuitRequest) and game code can use exceptions.  Must be set before
 # add_subdirectory(Pomme) so the library is compiled with the same ABI.
 if(EMSCRIPTEN)
-	add_compile_options("-fwasm-exceptions")
-	add_link_options("-fwasm-exceptions")
+	add_compile_options("-fexceptions")
 endif()
 
+list(PREPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/../../shared/cmake")
 add_subdirectory(extern/Pomme)
 
 if(PANGEA_ENABLE_SCRIPTING)
@@ -175,6 +167,7 @@ endif()
 target_include_directories(${GAME_TARGET} PRIVATE ${GAME_SRCDIR}/Headers)
 target_include_directories(${GAME_TARGET} PRIVATE ${CMAKE_SOURCE_DIR}/../../shared/metadata)
 target_include_directories(${GAME_TARGET} PRIVATE ${CMAKE_SOURCE_DIR}/../../shared/render)
+target_include_directories(${GAME_TARGET} PRIVATE ${CMAKE_SOURCE_DIR}/../../shared/android)
 if(PANGEA_ENABLE_SCRIPTING)
 	target_include_directories(${GAME_TARGET} PRIVATE
 		${GAME_SRCDIR}/Scripting
@@ -465,7 +458,10 @@ if(EMSCRIPTEN)
 	list(JOIN WASM_EXPORTED_FUNCTIONS "," WASM_EXPORTED_FUNCTIONS_STR)
 
 	target_link_options(${GAME_TARGET} PRIVATE
-		"-fwasm-exceptions"
+		"-fexceptions"
+		"SHELL:-s ASYNCIFY=1"
+		"SHELL:-s ASYNCIFY_STACK_SIZE=65536"
+		"SHELL:-s DISABLE_EXCEPTION_CATCHING=0"
 		"SHELL:-s ALLOW_MEMORY_GROWTH=1"
 		"SHELL:-s MAXIMUM_MEMORY=1gb"
 		"SHELL:-s ENVIRONMENT=web"
@@ -474,9 +470,6 @@ if(EMSCRIPTEN)
 		"SHELL:-s EXPORTED_FUNCTIONS=[${WASM_EXPORTED_FUNCTIONS_STR}]"
 		"SHELL:--preload-file ${GAME_DATADIR}@/Data"
 		"SHELL:--shell-file ${CMAKE_SOURCE_DIR}/packaging/emscripten/shell.html"
-		# Use FULL_ES2 with our custom gl_compat layer instead of LEGACY_GL_EMULATION.
-		# LEGACY_GL_EMULATION crashes in Emscripten 3.x headless (TypeError reading '1').
-		"SHELL:-s FULL_ES2=1"
 		# WebGL 2.0 allows MAX_WEBGL_VERSION=2; native GL_UNSIGNED_INT index support.
 		"SHELL:-s MAX_WEBGL_VERSION=2"
 	)

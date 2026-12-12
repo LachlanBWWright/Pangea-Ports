@@ -6,9 +6,21 @@
 #include "PommeVideo.h"
 #include "Video/Cinepak.h"
 
-#ifndef __EMSCRIPTEN__
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#elif !defined(__ANDROID__)
 #include <SDL3/SDL_opengl.h>
 #endif
+
+static void WaitForMovieFrame(int milliseconds)
+{
+#ifdef __EMSCRIPTEN__
+	emscripten_sleep(SDL_max(0, milliseconds));
+#else
+	if (milliseconds > 0)
+		SDL_Delay(milliseconds);
+#endif
+}
 
 //-----------------------------------------------------------------------------
 // Movie
@@ -84,8 +96,7 @@ void PlayAMovie(FSSpec* spec)
 		unsigned int endTicks = SDL_GetTicks();
 		int diffTicks = endTicks - startTicks;
 		int waitTicks = 1000 / movie.videoFrameRate - diffTicks;
-		if (waitTicks > 0)
-			SDL_Delay(waitTicks);
+		WaitForMovieFrame(waitTicks);
 
 		UpdateInput();
 		movieAbortedByUser = UserWantsOut();
@@ -94,7 +105,7 @@ void PlayAMovie(FSSpec* spec)
 	// Freeze on last frame while audio track is still playing (Lose.mov requires this)
 	while (!movieAbortedByUser && movie.audioStream.GetState() == cmixer::CM_STATE_PLAYING)
 	{
-		SDL_Delay(100);
+		WaitForMovieFrame(100);
 		UpdateInput();
 		movieAbortedByUser = UserWantsOut();
 	}

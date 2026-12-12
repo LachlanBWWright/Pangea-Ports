@@ -43,7 +43,8 @@ void NextLap(short p)
 	gPlayerInfo[p].lapNum++;
 
 #ifdef PANGEA_ENABLE_SCRIPTING
-	CroMagScript_OnLapComplete(p, gPlayerInfo[p].lapNum);
+	if (gPlayerInfo[p].lapNum > 0)
+		CroMagScript_OnLapComplete(p, gPlayerInfo[p].lapNum);
 #endif
 
 	if (gPlayerInfo[p].lapNum >= gNumLapsThisRace)					// see if completed race

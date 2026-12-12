@@ -11,6 +11,9 @@ void UpdateCamera_Duel(void);
 void UpdateCamera_Terrain(void);
 void ResetCameraSettings(void);
 void DrawLensFlare(void);
+#if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
+void DisposeLensFlareDepthProbe(void);
+#endif
 
 void UpdateCamera_Shootout(void);
 

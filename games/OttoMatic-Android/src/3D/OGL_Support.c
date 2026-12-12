@@ -12,28 +12,7 @@
 
 #include "game.h"
 #include "profiling.h"
-
-#ifdef __ANDROID__
-// glFrustum is not available in OpenGL ES 3.0.
-// Provide a software implementation that builds the perspective matrix and
-// loads it into the projection slot via glLoadMatrixf.
-// NOTE: glLoadMatrixf and other matrix functions (glMatrixMode, glLoadIdentity)
-// are NOT in GLES3 either, but they are available on Android at runtime via
-// libGLESv1_CM.so which SDL3 loads.  The CI confirmed this: only glPolygonMode
-// and glFrustum were missing at link time; all other matrix functions resolved.
-void OttoMatic_Android_Frustum(double l, double r, double b, double t, double n, double f)
-{
-	float m[16] = {0};
-	m[0]  = (float)(2.0 * n / (r - l));
-	m[5]  = (float)(2.0 * n / (t - b));
-	m[8]  = (float)((r + l) / (r - l));
-	m[9]  = (float)((t + b) / (t - b));
-	m[10] = (float)(-(f + n) / (f - n));
-	m[11] = -1.0f;
-	m[14] = (float)(-(2.0 * f * n) / (f - n));
-	glLoadMatrixf(m);
-}
-#endif // __ANDROID__
+#include <stdlib.h>
 
 /****************************/
 /*    PROTOTYPES            */
@@ -330,6 +309,9 @@ static void OGL_DisposeDrawContext(void)
 		return;
 	}
 
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+	ModernGL_Shutdown();
+#endif
 	SDL_GL_MakeCurrent(gSDLWindow, NULL);		// make context not current
 	SDL_GL_DestroyContext(gAGLContext);			// nuke context
 	gAGLContext = nil;
@@ -424,7 +406,7 @@ OGLStyleDefType *styleDefPtr = &setupDefPtr->styles;
 
 	glDisable(GL_RESCALE_NORMAL);
 
-#ifndef __EMSCRIPTEN__
+#if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
     glHint(GL_FOG_HINT, GL_NICEST);		// pixel accurate fog?
 #endif
 
@@ -438,7 +420,7 @@ OGLStyleDefType *styleDefPtr = &setupDefPtr->styles;
 
 		/* SET FOG */
 
-#ifndef __EMSCRIPTEN__
+#if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
 	glHint(GL_FOG_HINT, GL_FASTEST);
 #endif
 
@@ -883,7 +865,7 @@ int	t,b,l,r;
 
 /***************** OGL TEXTUREMAP LOAD **************************/
 
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
 //
 // WebGL only supports a small set of format/type combos for glTexImage2D:
 //   GL_RGBA  + GL_UNSIGNED_BYTE
@@ -898,7 +880,7 @@ int	t,b,l,r;
 //
 // This helper converts the pixel data to GL_RGBA + GL_UNSIGNED_BYTE.
 //
-static void* ConvertTextureForWebGL(const void* src, int width, int height,
+static void* ConvertTextureForEmbeddedGL(const void* src, int width, int height,
                                      GLint* ioSrcFormat, GLint* ioDestFormat,
                                      GLint* ioDataType)
 {
@@ -984,9 +966,8 @@ GLuint	textureName;
 	else if (gGamePrefs.anaglyphMode == ANAGLYPH_MONO)
 		ConvertTextureToGrey(imageMemory, width, height, srcFormat, dataType);
 
-#ifdef __EMSCRIPTEN__
-	// WebGL has strict format requirements — convert unsupported combos
-	void* convertedPixels = ConvertTextureForWebGL(imageMemory, width, height,
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+	void* convertedPixels = ConvertTextureForEmbeddedGL(imageMemory, width, height,
 	                                                &srcFormat, &destFormat, &dataType);
 	if (convertedPixels)
 		imageMemory = convertedPixels;
@@ -1031,7 +1012,7 @@ GLuint	textureName;
 	if (OGL_CheckError())
 		DoFatalAlert("OGL_TextureMap_Load: glTexImage2D failed!");
 
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
 	if (convertedPixels)
 		free(convertedPixels);
 #endif

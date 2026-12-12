@@ -221,5 +221,7 @@ void GLES3_DepthMask(GLboolean flag);
 // Init function – call from OGL_Boot
 //------------------------------------------------------------
 void GLES3Compat_Init(void);
+void GLES3_DisposeDepthProbe(void);
+GLboolean GLES3_IsDepthBlocked(int eye, const GLint viewport[4], GLint x, GLint y, GLfloat depth, GLboolean sample);
 
 #endif // __EMSCRIPTEN__

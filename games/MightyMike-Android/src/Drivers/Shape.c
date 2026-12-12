@@ -260,7 +260,7 @@ int32_t	offset;
 
 						/* INIT PTR TO ANIM_LIST */
 
-	offset = *(int32_t*) (tempPtr+SHAPE_HEADER_ANIM_LIST);	// get offset to ANIM_LIST
+	offset = ReadUnpackedShapeOffset(tempPtr + SHAPE_HEADER_ANIM_LIST);
 
 	newSpritePtr->AnimsList = tempPtr+offset+2;				// set ptr to ANIM_LIST
 															// but skip 1st word: #anims!!!!
@@ -458,9 +458,7 @@ void LoadShapeTable(const char* fileName, long groupNum)
 	UnpackShapeI16(shapeList);
 	shapeList += 2;
 
-	int32_t* offsetsToShapeHeaders = (int32_t*) shapeList;			// get offset to SHAPE_HEADER_n
-	UnpackIntsBE(4, gNumShapesInFile[groupNum], offsetsToShapeHeaders);
-
+	Ptr offsetsToShapeHeaders = shapeList;
 	for (int i = 0; i < gNumShapesInFile[groupNum]; i++)
 	{
 		int32_t shapeOffset = ReadShapeTableI32(source + offsetToShapeList + 2 + i * 4);
@@ -497,7 +495,8 @@ void LoadShapeTable(const char* fileName, long groupNum)
 
 			uint8_t numCommands = sourceShape[animationOffset];
 
-			UnpackIntsBE(2, numCommands*2, animBase+1);
+			for (int word = 0; word < numCommands * 2; word++)
+				UnpackShapeI16(animBase + 1 + word * sizeof(int16_t));
 			/*
 			for (int cmd = 0; cmd < numCommands; cmd++)
 			{

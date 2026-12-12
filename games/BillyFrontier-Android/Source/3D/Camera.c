@@ -221,6 +221,7 @@ int				px,py,pw,ph;
 			/* CALC SCREEN COORDINATE OF LIGHT */
 			
 	OGLPoint3D_Transform(&gSunCoord, &gWorldToWindowMatrix, &sunScreenCoord);
+	OGL_GetCurrentViewport(&px, &py, &pw, &ph);
 
 
 				/*************************/
@@ -233,23 +234,19 @@ int				px,py,pw,ph;
 	if ((x2 >= 0.0f) && (x2 < gGameWindowWidth) &&			// see if center is in window
 		(y2 >= 0.0f) && (y2 < gGameWindowHeight))
 	{
-		GLfloat	zbuffer;
-		
-					/* SEE IF CENTER IS BLOCKED */
-				
-		y2 = gGameWindowHeight - y2;											// flip y since 0,0 is bottom left
-		
-		glReadPixels(x2, y2, 1,1, GL_DEPTH_COMPONENT, GL_FLOAT, &zbuffer);		// read z-buffer to see if flare is blocked
-				
-//		gScratchF = zbuffer;	//---------
-		if (zbuffer < .999f)
+		const GLint viewport[4] = {px, py, pw, ph};
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+		if (CompatGL_IsDepthBlocked(viewport, x2, gGameWindowHeight - 1 - y2, .999f))
 			goto bye;
+#else
+		if (LegacyGLDepthProbeBlocked(&gLensFlareDepthProbe[gGamePrefs.anaglyph && gAnaglyphPass == 1], viewport, x2, gGameWindowHeight - 1 - y2, .999f, GL_TRUE))
+			goto bye;
+#endif
 	}
 
 		
 			/* CALC CENTER OF VIEWPORT */
 			
-	OGL_GetCurrentViewport(&px, &py, &pw, &ph);
 	cx = pw/2 + px;
 	cy = ph/2 + py;
 

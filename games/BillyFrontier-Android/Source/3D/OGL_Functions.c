@@ -3,7 +3,7 @@
 
 #include "game.h"
 
-#ifndef __EMSCRIPTEN__
+#if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
 // On Emscripten/WebGL, glActiveTexture and glClientActiveTexture are available
 // as core GLES2 functions.  See ogl_functions.h for the Emscripten definitions.
 

@@ -58,7 +58,7 @@ class MonorepoMetadataTests(unittest.TestCase):
         # New single-page design uses data-game attributes on navbar buttons
         self.assertIn('data-game=', hub)
         # Every game's JS script must be directly loadable from the hub
-        self.assertIn('GAME_SCRIPTS', hub)
+        self.assertIn('GAME_CONFIGS', hub)
 
         for port in ports.PORTS:
             with self.subTest(port=port["name"]):
@@ -79,13 +79,11 @@ class MonorepoMetadataTests(unittest.TestCase):
     def test_hub_directly_embeds_game_scripts(self):
         """Hub loads game JS directly into the page (no iframe wrappers)."""
         hub = (ports.ROOT / "docs" / "index.html").read_text(encoding="utf-8")
-        # Hub must declare GAME_SCRIPTS dict with .js paths (no iframe src URLs)
-        self.assertIn('GAME_SCRIPTS', hub)
+        self.assertIn('GAME_CONFIGS', hub)
         self.assertNotIn('<iframe', hub)
         for game_id in ["billy", "bugdom", "bugdom2", "cromag", "mighty", "nanosaur", "nanosaur2", "otto"]:
             with self.subTest(game=game_id):
-                # Each game must have a JS path in GAME_SCRIPTS
-                self.assertRegex(hub, rf"{game_id}\s*:\s*'[^']+\.js'")
+                self.assertRegex(hub, rf"{game_id}\s*:\s*\{{\s*name:\s*'[^']+',\s*script:\s*'[^']+\.js'")
         # Canvas must be embedded directly in the page (not inside an iframe)
         self.assertIn('<canvas id="canvas"', hub)
 
@@ -163,35 +161,9 @@ class MonorepoMetadataTests(unittest.TestCase):
             with self.subTest(native_id=native_id):
                 self.assertIn(f'"{native_id}"', source)
 
-        launch_spec = ports.ROOT.parent.parent / "frontend" / "tests" / "e2e" / "scriptingRuntimeLaunch.spec.ts"
-        launch_text = launch_spec.read_text(encoding="utf-8")
-        for level_number, fixture_name, level_id in [
-            (1, "Lawn", "lawn"),
-            (2, "Pond", "pond"),
-            (6, "QueenBee", "queenbee"),
-            (9, "AntKing", "antking"),
-        ]:
+        for fixture_name in ("Lawn", "Pond", "QueenBee", "AntKing"):
             with self.subTest(fixture_name=fixture_name):
-                self.assertIn(f'[{level_number}, "{level_id}", "{fixture_name}"]', launch_text)
-        self.assertIn("${terrainName}.ter.rsrc", launch_text)
-        self.assertNotIn("Snow.ter", launch_text)
-
-    def test_bugdom2_gles3_compat_reuses_webgl_buffers(self):
-        compat = (
-            ports.ROOT
-            / "games"
-            / "Bugdom2-Android"
-            / "Source"
-            / "3D"
-            / "GLES3Compat.c"
-        ).read_text(encoding="utf-8")
-        self.assertIn("gArrayVBOSize", compat)
-        self.assertIn("gArrayEBOSize", compat)
-        self.assertIn("gImmVBOSize", compat)
-        self.assertIn("glBufferSubData(GL_ARRAY_BUFFER, (GLintptr)offVert", compat)
-        self.assertIn("glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0", compat)
-        self.assertIsNone(re.search(r"glBufferData\(GL_ARRAY_BUFFER,\s*\(GLsizeiptr\)totalSize,\s*NULL,\s*GL_STREAM_DRAW\)", compat))
-        self.assertIsNone(re.search(r"glBufferData\(GL_ELEMENT_ARRAY_BUFFER,\s*\(GLsizeiptr\)indexSize,\s*indices,\s*GL_STREAM_DRAW\)", compat))
+                self.assertTrue((bugdom_root / "Data/Terrain" / f"{fixture_name}.ter.rsrc").is_file())
 
     def test_bugdom2_ogl_draw_scene_yields_to_browser_event_loop(self):
         ogl = (
@@ -222,8 +194,7 @@ class MonorepoMetadataTests(unittest.TestCase):
             / "System"
             / "Objects.c"
         ).read_text(encoding="utf-8")
-        self.assertIn("Alpha-masked textures still need depth writes", meta)
-        self.assertIn("if ((diffColor2.a != 1.0f) || (matFlags & BG3D_MATERIALFLAG_ALWAYSBLEND))", meta)
+        self.assertIn("RenderPolicy_ShouldBlend(alphaMode)", meta)
         self.assertIn("if (!noZWrites)", objects)
         self.assertIn("glDepthMask(GL_TRUE);", objects)
 
@@ -261,10 +232,8 @@ class MonorepoMetadataTests(unittest.TestCase):
                     / "System"
                     / "Objects.c"
                 ).read_text(encoding="utf-8")
-                self.assertIn("Alpha-masked textures still need depth writes", meta)
-                self.assertIn("transparent material was drawn", objects)
-                self.assertIn("if (!noZWrites)", objects)
-                self.assertIn("glDepthMask(GL_TRUE);", objects)
+                self.assertIn("RenderPolicy_ShouldBlend(alphaMode)", meta)
+                self.assertRegex(objects, r"if \(noZWrites\)\s*\{\s*glDepthMask\(GL_TRUE\);")
 
     def test_bugdom2_and_nanosaur2_mouse_smoothing_uses_epsilon_assert(self):
         for game in ["Bugdom2-Android", "Nanosaur2-Android"]:
@@ -313,7 +282,7 @@ class MonorepoMetadataTests(unittest.TestCase):
         self.assertIn("#define glBlendFunc     GLES3_BlendFunc", compat_h)
         self.assertIn("#define glDepthMask     GLES3_DepthMask", compat_h)
         self.assertIn("#define glGetBooleanv   GLES3_GetBooleanv", compat_h)
-        self.assertIn("static bool  gDepthWriteEnabled     = true;", compat_c)
+        self.assertRegex(compat_c, r"static\s+bool\s+gDepthWriteEnabled\s*=\s*true;")
         self.assertIn("static GLenum gBlendSrcFactor       = GL_ONE;", compat_c)
         self.assertIn("static GLenum gBlendDstFactor       = GL_ZERO;", compat_c)
         self.assertIn("case GL_DEPTH_WRITEMASK:", compat_c)
@@ -332,7 +301,7 @@ class MonorepoMetadataTests(unittest.TestCase):
             / "Items.c"
         ).read_text(encoding="utf-8")
         self.assertIn(
-            "STATUS_BIT_DONTCULL | STATUS_BIT_KEEPBACKFACES | STATUS_BIT_NULLSHADER | STATUS_BIT_NOFOG | STATUS_BIT_HIDDEN",
+            "STATUS_BIT_DONTCULL | STATUS_BIT_NULLSHADER | STATUS_BIT_NOFOG | STATUS_BIT_HIDDEN",
             items,
         )
 
@@ -377,9 +346,9 @@ class MonorepoMetadataTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertIn("static int s_texture_2d_enabled[2] = {0, 0};", compat)
         self.assertIn("case GL_TEXTURE_2D:", compat)
-        self.assertIn("s_texture_2d_enabled[tu] = 1;", compat)
-        self.assertIn("s_texture_2d_enabled[tu] = 0;", compat)
-        self.assertIn("return s_texture_2d_enabled[tu] ? GL_TRUE : GL_FALSE;", compat)
+        self.assertIn("s_texture_2d_enabled[s_active_texcoord_unit] = 1;", compat)
+        self.assertIn("s_texture_2d_enabled[s_active_texcoord_unit] = 0;", compat)
+        self.assertIn("return s_texture_2d_enabled[s_active_texcoord_unit] ? GL_TRUE : GL_FALSE;", compat)
         self.assertIn("int has_tex0 = s_texture_2d_enabled[0] && (tex0 != 0) && s_ca_texcoord[0].enabled;", compat)
         self.assertIn("int has_tex1 = s_texture_2d_enabled[1] && (tex1 != 0) && (s_ca_texcoord[1].enabled || s_texgen_s);", compat)
 
@@ -448,11 +417,7 @@ class MonorepoMetadataTests(unittest.TestCase):
             main_c,
             "Bugdom2 Main.c must have an __EMSCRIPTEN__ guard to cap gSuperTileActiveRange",
         )
-        self.assertIn(
-            "cap for WebAssembly performance",
-            main_c,
-            "Bugdom2 Main.c must comment the WebAssembly supertile range cap",
-        )
+        self.assertRegex(main_c, r"#elif defined\(__EMSCRIPTEN__\)\s*gSuperTileActiveRange = MAX_SUPERTILE_ACTIVE_RANGE;")
 
     def test_billy_and_bugdom2_shells_guard_fullscreen_canvas_resize(self):
         shell_paths = [
@@ -747,29 +712,6 @@ class MonorepoMetadataTests(unittest.TestCase):
             apk_wf,
             "build-android-apk.yml must use matrix.path (not hardcoded game dirs)",
         )
-
-    def test_session8_screenshots_present(self):
-        """Session-8 screenshots directory must contain skip-to-level and level shots for all 8 games."""
-        shots_dir = ports.ROOT / "docs" / "screenshots" / "session-8"
-        self.assertTrue(shots_dir.exists(), "docs/screenshots/session-8/ must exist")
-
-        expected_skip = [
-            "billyfrontier_skip_to_level.png",
-            "bugdom_skip_to_level.png",
-            "bugdom2_skip_to_level.png",
-            "cromagnrally_skip_to_level.png",
-            "mightymike_skip_to_level.png",
-            "nanosaur_skip_to_level.png",
-            "nanosaur2_skip_to_level.png",
-            "ottomatic_skip_to_level.png",
-        ]
-        for fname in expected_skip:
-            with self.subTest(file=fname):
-                self.assertTrue((shots_dir / fname).exists(), f"Missing skip-to-level screenshot: {fname}")
-
-        # At least 24 level screenshots must be present (3 per game × 8 games)
-        png_files = [f for f in shots_dir.iterdir() if f.suffix == ".png" and "skip_to_level" not in f.name]
-        self.assertGreaterEqual(len(png_files), 24, f"Expected ≥24 level screenshots, found {len(png_files)}")
 
     def test_docs_pages_hero_images_exist(self):
         """

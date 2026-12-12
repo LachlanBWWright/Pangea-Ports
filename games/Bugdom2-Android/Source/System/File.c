@@ -718,7 +718,7 @@ static Boolean IsValidLevelMetadataJSON(const char *json, Size size)
 	Boolean inString = false;
 	Boolean escaped = false;
 
-	if (!json || size < 2 || json[0] != '{' || json[size - 1] != '}')
+	if (!json || size < 2)
 		return false;
 
 	for (Size i = 0; i < size; i++)
@@ -791,11 +791,7 @@ static void ReadLevelMetadata(void)
 	{
 		SDL_memcpy(json, *hand, (size_t)size);
 		if (IsValidLevelMetadataJSON(json, size) &&
-			PangeaLevelMetadataJSONIsValid(json, (size_t)size, "bugdom2") &&
-			SDL_strstr(json, "\"schemaVersion\":1") &&
-			SDL_strstr(json, "\"game\":\"bugdom2\"") &&
-			SDL_strstr(json, "\"identity\":\"") &&
-			SDL_strstr(json, "\"properties\":{"))
+			PangeaLevelMetadataJSONIsValid(json, (size_t)size, "bugdom2"))
 			gLevelMetadataJSON = json;
 		else
 			SafeDisposePtr(json);

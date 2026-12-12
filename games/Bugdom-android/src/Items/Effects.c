@@ -236,7 +236,7 @@ void DeleteAllParticleGroups(void)
 			// Free mesh memory
 			if (gParticleGroups[i].mesh)
 			{
-				Q3TriMeshData_Dispose(gParticleGroups[i].mesh);
+				Render_DisposeMesh(gParticleGroups[i].mesh);
 				gParticleGroups[i].mesh = nil;
 			}
 

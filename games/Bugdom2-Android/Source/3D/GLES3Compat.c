@@ -8,6 +8,11 @@
 // GLES3_* wrapper functions can call the real GL entry points without
 // being caught by the macros we define in gles3compat.h.
 #include <GLES3/gl3.h>
+#include "GLQuadBuffer.h"
+#include "GLSmallVertexCache.h"
+#include "GLWireframe.h"
+
+static GLboolean gWireframe;
 
 #include <stdlib.h>
 #include <string.h>
@@ -22,6 +27,22 @@
 #include <stddef.h>   // offsetof
 #include <stdio.h>    // printf fallback
 #include "../Headers/profiling.h"
+#include "GLDepthProbe.h"
+#include "RenderCacheLookup.h"
+
+static GLDepthProbe gDepthProbe[2];
+static bool gDepthWriteEnabled = true;
+
+GLboolean GLES3_IsDepthBlocked(int eye, const GLint viewport[4], GLint x, GLint y, GLfloat depth, GLboolean sample)
+{
+    return GLDepthProbeBlocked(&gDepthProbe[eye], viewport, x, y, depth, sample, gDepthWriteEnabled);
+}
+
+void GLES3_DisposeDepthProbe(void)
+{
+    GLDepthProbeDispose(&gDepthProbe[0]);
+    GLDepthProbeDispose(&gDepthProbe[1]);
+}
 
 // Pull in our own constant/type definitions without the macros
 // (gles3compat.h is NOT included here; this file is the implementation
@@ -178,6 +199,7 @@ static const char* kFragSrc =
 static GLuint gProgram   = 0;
 static GLuint gVAO       = 0;
 static GLuint gImmVBO    = 0;   // VBO for immediate mode vertex data
+static GLQuadBuffer gImmQuads;
 static GLuint gArrayVBO  = 0;   // reserved (was streaming draw path, now unused)
 static GLuint gArrayEBO  = 0;   // reserved (was streaming draw path, now unused)
 static size_t gImmVBOSize   = 0;
@@ -228,6 +250,7 @@ typedef struct {
     GLenum      color_type;   // GL_FLOAT or GL_UNSIGNED_BYTE; 0 = no color
     GLint       color_size;
     uint8_t     valid;
+    uint8_t     dirtyBuffers;
     GLuint      vao;        // cached vertex array state for WebGL/GLES draws
     GLuint      vbo[4];     // position, normal, color, texcoord VBOs
     GLuint      ebo;        // index EBO
@@ -235,6 +258,7 @@ typedef struct {
 } B2DrawCacheEntry;
 
 static B2DrawCacheEntry sB2DC[B2_DRAW_CACHE_SIZE];
+static uint16_t sB2DrawHints[2 * B2_DRAW_CACHE_SIZE];
 static uint64_t sB2DCTick = 0;
 static int sForceCacheMiss = -1;
 
@@ -251,7 +275,10 @@ static int B2DrawCacheFind(
     GLenum colorType,
     GLint colorSize)
 {
-    for (int i = 0; i < B2_DRAW_CACHE_SIZE; i++) {
+    unsigned bucket = RenderCacheLookupBucket(vertPtr, indices, 2 * B2_DRAW_CACHE_SIZE);
+    int hint = sB2DrawHints[bucket];
+    for (int offset = 0; offset < B2_DRAW_CACHE_SIZE; offset++) {
+        int i = (hint + offset) % B2_DRAW_CACHE_SIZE;
         B2DrawCacheEntry *e = &sB2DC[i];
         if (e->valid &&
             e->vert_ptr   == vertPtr   && e->norm_ptr   == normPtr  &&
@@ -262,6 +289,7 @@ static int B2DrawCacheFind(
             e->attrib_mask == attribMask &&
             e->color_type == colorType && e->color_size == colorSize)
         {
+            sB2DrawHints[bucket] = i;
             return i;
         }
     }
@@ -371,7 +399,6 @@ static bool  gTexGenTEnabled        = false;
 static bool  gBlendEnabled          = false;
 static bool  gCullFaceEnabled       = false;
 static bool  gDepthTestEnabled      = false;
-static bool  gDepthWriteEnabled     = true;
 static bool  gAlphaTestEnabled      = false;
 static int   gAlphaFuncVal          = GL_ALWAYS;
 static float gAlphaRefVal           = 0.0f;
@@ -840,15 +867,20 @@ void GLES3_InvalidateCachePtr(const void *ptr)
 {
     for (int i = 0; i < B2_DRAW_CACHE_SIZE; i++)
     {
-        if (sB2DC[i].valid &&
-            (sB2DC[i].vert_ptr  == ptr ||
-             sB2DC[i].norm_ptr  == ptr ||
-             sB2DC[i].color_ptr == ptr ||
-             sB2DC[i].texc_ptr  == ptr ||
-             sB2DC[i].idx_ptr   == ptr))
+        B2DrawCacheEntry* entry = &sB2DC[i];
+        if (!entry->valid || !ptr)
+            continue;
+
+        uint8_t dirty =
+            ((entry->vert_ptr == ptr) << 0) |
+            ((entry->norm_ptr == ptr) << 1) |
+            ((entry->color_ptr == ptr) << 2) |
+            ((entry->texc_ptr == ptr) << 3) |
+            ((entry->idx_ptr == ptr) << 4);
+        if (dirty)
         {
             gCacheInvalidationsThisFrame++;
-            sB2DC[i].valid = 0;
+            entry->dirtyBuffers |= dirty;
         }
     }
 }
@@ -857,9 +889,6 @@ static void B2DrawCacheConfigureVAO(
     B2DrawCacheEntry *entry,
     uint8_t attribMask)
 {
-    glBindVertexArray(entry->vao);
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, entry->ebo);
-
     // Position (Attrib 0)
     if (attribMask & (1u << 0)) {
         glBindBuffer(GL_ARRAY_BUFFER, entry->vbo[0]);
@@ -916,7 +945,6 @@ static void B2DrawCacheSetFallbackAttribs(uint8_t attribMask)
 void GLES3_DrawElements(GLenum mode, GLsizei count, GLenum type, const void* indices)
 {
     glUseProgram(gProgram);
-    glBindVertexArray(gVAO);
 
     // Determine vertex count from hint or by scanning the index buffer.
     int nVerts = 0;
@@ -974,13 +1002,10 @@ void GLES3_DrawElements(GLenum mode, GLsizei count, GLenum type, const void* ind
     }
     EndRenderSubphase(PROFILE_RENDER_SUB_GLES_CACHE);
 
-    B2DrawCacheEntry *drawEntry = NULL;
-
-    if (cacheIdx >= 0)
+    if (cacheIdx >= 0 && !sB2DC[cacheIdx].dirtyBuffers)
     {
         // ── Cache HIT: rebind cached VBO/EBO, skip all uploads ────────
         B2DrawCacheEntry *e = &sB2DC[cacheIdx];
-        drawEntry = e;
         e->lru_tick = ++sB2DCTick;
         gCacheHitsThisFrame++;
 
@@ -989,34 +1014,35 @@ void GLES3_DrawElements(GLenum mode, GLsizei count, GLenum type, const void* ind
     else
     {
         gCacheMissesThisFrame++;
-        // ── Cache MISS: evict LRU slot and upload ─────────────────────
-        int evict = B2DrawCacheFindLRU();
-        B2DrawCacheEntry *e = &sB2DC[evict];
-        drawEntry = e;
-        if (e->valid)
+        int slot = cacheIdx >= 0 ? cacheIdx : B2DrawCacheFindLRU();
+        B2DrawCacheEntry *e = &sB2DC[slot];
+        if (cacheIdx < 0 && e->valid)
             gCacheEvictionsThisFrame++;
 
+        uint8_t dirty = cacheIdx >= 0 ? e->dirtyBuffers : 0x1f;
         if (!e->vao) glGenVertexArrays(1, &e->vao);
         if (!e->vbo[0]) glGenBuffers(4, e->vbo);
         if (!e->ebo) glGenBuffers(1, &e->ebo);
+        glBindVertexArray(e->vao);
 
         BeginRenderSubphase(PROFILE_RENDER_SUB_GLES_UPLOAD);
         int vbo_bytes = 0;
-        if (vertPtr)
+        if (vertPtr && (dirty & (1u << 0)))
         {
             int bytes = nVerts * 3 * (int)sizeof(GLfloat);
             glBindBuffer(GL_ARRAY_BUFFER, e->vbo[0]);
             glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)bytes, vertPtr, GL_STATIC_DRAW);
             vbo_bytes += bytes;
+            gVerticesUploadedThisFrame += nVerts;
         }
-        if (normPtr)
+        if (normPtr && (dirty & (1u << 1)))
         {
             int bytes = nVerts * 3 * (int)sizeof(GLfloat);
             glBindBuffer(GL_ARRAY_BUFFER, e->vbo[1]);
             glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)bytes, normPtr, GL_STATIC_DRAW);
             vbo_bytes += bytes;
         }
-        if (colorPtr)
+        if (colorPtr && (dirty & (1u << 2)))
         {
             int colorTypeSize = colorType == GL_UNSIGNED_BYTE ? (int)sizeof(GLubyte) : (int)sizeof(GLfloat);
             int bytes = nVerts * colorSize * colorTypeSize;
@@ -1024,7 +1050,7 @@ void GLES3_DrawElements(GLenum mode, GLsizei count, GLenum type, const void* ind
             glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)bytes, colorPtr, GL_STATIC_DRAW);
             vbo_bytes += bytes;
         }
-        if (texcPtr)
+        if (texcPtr && (dirty & (1u << 3)))
         {
             int bytes = nVerts * 2 * (int)sizeof(GLfloat);
             glBindBuffer(GL_ARRAY_BUFFER, e->vbo[3]);
@@ -1032,12 +1058,13 @@ void GLES3_DrawElements(GLenum mode, GLsizei count, GLenum type, const void* ind
             vbo_bytes += bytes;
         }
         gBytesUploadedThisFrame += vbo_bytes;
-        gVerticesUploadedThisFrame += nVerts;
-
-        size_t indexSize = (size_t)count * (type == GL_UNSIGNED_INT ? sizeof(GLuint) : sizeof(GLushort));
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, e->ebo);
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)indexSize, indices, GL_STATIC_DRAW);
-        gBytesUploadedThisFrame += (int)indexSize;
+        if (dirty & (1u << 4))
+        {
+            size_t indexSize = (size_t)count * (type == GL_UNSIGNED_INT ? sizeof(GLuint) : sizeof(GLushort));
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, e->ebo);
+            glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)indexSize, indices, GL_STATIC_DRAW);
+            gBytesUploadedThisFrame += (int)indexSize;
+        }
         EndRenderSubphase(PROFILE_RENDER_SUB_GLES_UPLOAD);
 
         // Store cache entry
@@ -1053,12 +1080,15 @@ void GLES3_DrawElements(GLenum mode, GLsizei count, GLenum type, const void* ind
         e->color_type  = colorType;
         e->color_size  = colorSize;
         e->valid       = 1;
+        e->dirtyBuffers = 0;
         e->lru_tick    = ++sB2DCTick;
+        sB2DrawHints[RenderCacheLookupBucket(vertPtr, indices, 2 * B2_DRAW_CACHE_SIZE)] = slot;
 
-        B2DrawCacheConfigureVAO(e, attribMask);
+        if (cacheIdx < 0)
+            B2DrawCacheConfigureVAO(e, attribMask);
+        cacheIdx = slot;
     }
 
-    glBindVertexArray(drawEntry->vao);
     B2DrawCacheSetFallbackAttribs(attribMask);
 
     BeginRenderSubphase(PROFILE_RENDER_SUB_GLES_UNIFORMS);
@@ -1066,7 +1096,8 @@ void GLES3_DrawElements(GLenum mode, GLsizei count, GLenum type, const void* ind
     EndRenderSubphase(PROFILE_RENDER_SUB_GLES_UNIFORMS);
 
     BeginRenderSubphase(PROFILE_RENDER_SUB_GLES_DRAW);
-    glDrawElements(mode, count, type, 0);
+    if (!gWireframe || !GLWireframeTryDrawWithBinding(mode, count, type, indices, 0, sB2DC[cacheIdx].ebo, glDrawElements))
+        glDrawElements(mode, count, type, 0);
     EndRenderSubphase(PROFILE_RENDER_SUB_GLES_DRAW);
     gDrawCallsThisFrame++;
 
@@ -1307,12 +1338,13 @@ void glAlphaFunc(GLenum func, GLclampf ref)
 }
 
 //=============================================================
-// Polygon mode (stub – wireframe not needed for WASM release)
+// Polygon mode
 //=============================================================
 
 void glPolygonMode(GLenum face, GLenum mode)
 {
-    (void)face; (void)mode;
+    (void)face;
+    gWireframe = mode == 0x1B01;
 }
 
 //=============================================================
@@ -1384,7 +1416,6 @@ void glVertex2f(GLfloat x, GLfloat y)  { IMAddVert(x, y, 0); }
 void glVertex3f(GLfloat x, GLfloat y, GLfloat z) { IMAddVert(x, y, z); }
 void glVertex3fv(const GLfloat* v) { IMAddVert(v[0], v[1], v[2]); }
 
-// Convert quads to triangles and emit a draw call
 void glEnd(void)
 {
     if (gIMCount == 0 || gProgram == 0) return;
@@ -1393,48 +1424,34 @@ void glEnd(void)
     glBindVertexArray(gVAO);
     glBindBuffer(GL_ARRAY_BUFFER, gImmVBO);
 
-    // Build the final vertex list (expand quads → triangles)
-    static IMVert expanded[IM_MAX_VERTS * 2];
-    int outCount = 0;
+    int outCount = gIMCount;
+    int quadCount = 0;
+    int indexBytes = 0;
     GLenum drawMode = gIMMode;
 
     if (gIMMode == GL_QUADS || gIMMode == 0x0009 /* GL_POLYGON */) {
-        // Each group of 4 verts → 2 triangles: (0,1,2) and (0,2,3)
+        quadCount = gIMCount / 4;
+        if (!quadCount) return;
+        outCount = quadCount * 4;
         drawMode = GL_TRIANGLES;
-        int nQuads = gIMCount / 4;
-        for (int q = 0; q < nQuads; q++) {
-            IMVert* base = gIMBuf + q * 4;
-            expanded[outCount++] = base[0];
-            expanded[outCount++] = base[1];
-            expanded[outCount++] = base[2];
-            expanded[outCount++] = base[0];
-            expanded[outCount++] = base[2];
-            expanded[outCount++] = base[3];
-        }
+        indexBytes = GLQuadBuffer_Bind(&gImmQuads, quadCount);
+        if (indexBytes < 0) return;
     } else if (gIMMode == GL_QUAD_STRIP) {
-        // Quad strip: each additional 2 verts forms a quad
-        drawMode = GL_TRIANGLES;
-        for (int i = 0; i + 3 < gIMCount; i += 2) {
-            expanded[outCount++] = gIMBuf[i];
-            expanded[outCount++] = gIMBuf[i+1];
-            expanded[outCount++] = gIMBuf[i+2];
-            expanded[outCount++] = gIMBuf[i+1];
-            expanded[outCount++] = gIMBuf[i+3];
-            expanded[outCount++] = gIMBuf[i+2];
-        }
-    } else {
-        memcpy(expanded, gIMBuf, gIMCount * sizeof(IMVert));
-        outCount = gIMCount;
+        outCount &= ~1;
+        if (outCount < 4) return;
+        drawMode = GL_TRIANGLE_STRIP;
     }
-
-    if (outCount == 0) return;
 
     size_t immBytes = (size_t)outCount * sizeof(IMVert);
-    if (immBytes > gImmVBOSize) {
-        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)immBytes, NULL, GL_DYNAMIC_DRAW);
-        gImmVBOSize = immBytes;
+    size_t uploaded = immBytes;
+    if (!GLSmallVertexCache_Bind(gIMBuf, immBytes, &uploaded)) {
+        if (immBytes > gImmVBOSize) {
+            glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)immBytes, gIMBuf, GL_DYNAMIC_DRAW);
+            gImmVBOSize = immBytes;
+        } else {
+            glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)immBytes, gIMBuf);
+        }
     }
-    glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)immBytes, expanded);
 
     // Set up attrib pointers into the interleaved VBO
     #define STRIDE ((GLsizei)sizeof(IMVert))
@@ -1449,15 +1466,24 @@ void glEnd(void)
     #undef STRIDE
 
     UploadUniforms();
-    glDrawArrays(drawMode, 0, outCount);
+    if (!gWireframe || !GLWireframeTryDrawWithBinding(gIMMode, outCount, 0, NULL, 0,
+        quadCount ? gImmQuads.buffer : 0, glDrawElements)) {
+        if (quadCount)
+            glDrawElements(drawMode, quadCount * 6, GL_UNSIGNED_SHORT, 0);
+        else
+            glDrawArrays(drawMode, 0, outCount);
+    }
+    if (quadCount)
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
     gDrawCallsThisFrame++;
     gImmediateDrawsThisFrame++;
-    gImmediateBytesUploadedThisFrame += (int)immBytes;
-    gBytesUploadedThisFrame += (int)immBytes;
-    gVerticesUploadedThisFrame += outCount;
+    gImmediateBytesUploadedThisFrame += (int)uploaded + indexBytes;
+    gBytesUploadedThisFrame += (int)uploaded + indexBytes;
+    if (uploaded)
+        gVerticesUploadedThisFrame += outCount;
     ProfileImmediateSource source = ConsumeImmediateDrawSource();
     gImmediateSourceDrawsThisFrame[source]++;
-    gImmediateSourceBytesThisFrame[source] += (int)immBytes;
+    gImmediateSourceBytesThisFrame[source] += (int)uploaded + indexBytes;
 
     gIMCount = 0;
 }

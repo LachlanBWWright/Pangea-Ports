@@ -297,6 +297,12 @@ static void OGL_DisposeDrawContext(void)
 		return;
 	}
 
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+	CompatGL_DisposeDepthProbe();
+	ModernGL_Shutdown();
+#else
+	DisposeLensFlareDepthProbe();
+#endif
 	SDL_GL_MakeCurrent(gSDLWindow, NULL);		// make context not current
 	SDL_GL_DestroyContext(gAGLContext);			// nuke context
 	gAGLContext = nil;
@@ -363,9 +369,6 @@ OGLStyleDefType *styleDefPtr = &setupDefPtr->styles;
 #endif
 	glDisable(GL_RESCALE_NORMAL);
 
-    glHint(GL_FOG_HINT, GL_NICEST);		// pixel accurate fog?
-
-
 			/* ENABLE ALPHA CHANNELS */
 			
 	glEnable(GL_ALPHA_TEST);
@@ -374,7 +377,9 @@ OGLStyleDefType *styleDefPtr = &setupDefPtr->styles;
 
 		/* SET FOG */
 
+#if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
 	glHint(GL_FOG_HINT, GL_FASTEST);
+#endif
 
 	if (styleDefPtr->useFog)
 	{
@@ -809,10 +814,8 @@ GLuint	textureName;
 			ConvertTextureToGrey(imageMemory, width, height, srcFormat, dataType);
 	}
 
-#ifdef __EMSCRIPTEN__
-		/* WEBGL DOES NOT SUPPORT GL_BGRA OR GL_UNSIGNED_SHORT_1_5_5_5_REV.   */
-		/* Convert packed 16-bit BGRA to interleaved 8-bit RGBA so that WebGL */
-		/* (and Emscripten's LEGACY_GL_EMULATION) can accept the texture.     */
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+	// Convert packed 16-bit BGRA to RGBA bytes for GLES and WebGL.
 
 	void *convertedPixels = NULL;
 	if (dataType == GL_UNSIGNED_SHORT_1_5_5_5_REV)
@@ -898,7 +901,7 @@ GLuint	textureName;
 	if (OGL_CheckError())
 		DoFatalAlert("OGL_TextureMap_Load: glTexImage2D failed!");
 
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
 	if (convertedPixels)
 		SafeDisposePtr((Ptr) convertedPixels);
 #endif

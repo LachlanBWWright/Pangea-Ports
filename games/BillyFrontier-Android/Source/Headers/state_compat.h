@@ -9,6 +9,9 @@
 
 #include "modern_gl.h"
 
+GLboolean CompatGL_IsDepthBlocked(const GLint viewport[4], GLint x, GLint y, GLfloat depth);
+void CompatGL_DisposeDepthProbe(void);
+
 // State compatibility functions
 void CompatGL_Enable(GLenum cap);
 void CompatGL_Disable(GLenum cap);

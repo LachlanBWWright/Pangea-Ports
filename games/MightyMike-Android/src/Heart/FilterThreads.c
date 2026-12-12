@@ -17,12 +17,27 @@ static SDL_Mutex* gMutex;
 static SDL_Condition* gCondition_GetToWork;			// Main thread tells worker threads to start processing the image
 static SDL_Condition* gCondition_AllThreadsReady;	// Last thread tells main thread the image is complete
 static bool gQuitRenderThreads = false;
-static int gNumThreadsReady = 0;
+static int gPendingWorkers;
+static unsigned gFrameGeneration;
 
 static color_t gScratch[1024*512];  // todo: actual size
 static color_t* gFinalColor = NULL;
+static uint8_t* gLastIndexedFrame;
+static int gLastWidth, gLastHeight;
+static uint32_t gLastPalette[256];
+static uint16_t gLastPalette16[256];
+static int gLastScalingType;
+static bool gLastDithering;
 
-typedef struct ThreadParams { int threadNum, firstRow, numRows; } ThreadParams;
+bool FramebufferConversionNeeded(void)
+{
+	return !gLastIndexedFrame || gLastWidth != VISIBLE_WIDTH || gLastHeight != VISIBLE_HEIGHT ||
+		gLastScalingType != gEffectiveScalingType ||
+		gLastDithering != gGamePrefs.filterDithering ||
+		SDL_memcmp(gLastPalette, gGamePalette.finalColors32, sizeof(gLastPalette)) != 0 ||
+		SDL_memcmp(gLastPalette16, gGamePalette.finalColors16, sizeof(gLastPalette16)) != 0 ||
+		SDL_memcmp(gLastIndexedFrame, gIndexedFramebuffer, (size_t) VISIBLE_WIDTH * VISIBLE_HEIGHT) != 0;
+}
 
 // ----------------------------------------------------------------------------
 
@@ -43,45 +58,39 @@ static void Convert(int threadNum, int firstRow, int numRows)
 
 static int ConverterThread(void* data)
 {
-	ThreadParams params = *(ThreadParams*) data;
+	int threadNum = *(const int*) data;
+	unsigned lastFrame = 0;
 
-	while (true)
+	SDL_LockMutex(gMutex);
+	for (;;)
 	{
-		SDL_LockMutex(gMutex);
-		{
-			// We're ready to receive more work.
-			gNumThreadsReady++;
-
-			// When all threads are ready, tell the main thread to present the image.
-			if (gNumThreadsReady == gNumThreads)
-			{
-				gNumThreadsReady = 0;
-				SDL_SignalCondition(gCondition_AllThreadsReady);
-			}
-
-			// Let main thread wake us up when it's time to process the next image.
+		while (!gQuitRenderThreads && lastFrame == gFrameGeneration)
 			SDL_WaitCondition(gCondition_GetToWork, gMutex);
-			GAME_ASSERT(gNumThreadsReady < gNumThreads);
-		}
-		SDL_UnlockMutex(gMutex);
-
 		if (gQuitRenderThreads)
 			break;
+		lastFrame = gFrameGeneration;
+		SDL_UnlockMutex(gMutex);
 
-		// Do the work
-		Convert(params.threadNum, params.firstRow, params.numRows);
+		int rowsPerThread = VISIBLE_HEIGHT / gNumThreads;
+		int extraRows = VISIBLE_HEIGHT % gNumThreads;
+		int firstRow = threadNum * rowsPerThread + SDL_min(threadNum, extraRows);
+		Convert(threadNum, firstRow, rowsPerThread + (threadNum < extraRows));
+		SDL_LockMutex(gMutex);
+		if (--gPendingWorkers == 0)
+			SDL_SignalCondition(gCondition_AllThreadsReady);
 	}
+	SDL_UnlockMutex(gMutex);
 
 	return 0;
 }
 
 void InitRenderThreads(void)
 {
-	static ThreadParams threadParams[MAX_RENDER_THREADS];
+	static int threadIndices[MAX_RENDER_THREADS];
 	char name[32];
 
 	GAME_ASSERT(gNumThreads == 0);
-	GAME_ASSERT(gNumThreadsReady == 0);
+	GAME_ASSERT(gPendingWorkers == 0);
 	GAME_ASSERT(!gMutex);
 	GAME_ASSERT(!gCondition_GetToWork);
 	GAME_ASSERT(!gCondition_AllThreadsReady);
@@ -104,36 +113,37 @@ void InitRenderThreads(void)
 	gMutex = SDL_CreateMutex();
 	gCondition_AllThreadsReady = SDL_CreateCondition();
 	gCondition_GetToWork = SDL_CreateCondition();
+	if (!gMutex || !gCondition_AllThreadsReady || !gCondition_GetToWork)
+	{
+		SDL_DestroyMutex(gMutex);
+		SDL_DestroyCondition(gCondition_GetToWork);
+		SDL_DestroyCondition(gCondition_AllThreadsReady);
+		gMutex = NULL;
+		gCondition_GetToWork = NULL;
+		gCondition_AllThreadsReady = NULL;
+		gNumThreads = 1;
+		return;
+	}
 	gQuitRenderThreads = false;
+	gFrameGeneration = 0;
 
 	SDL_LockMutex(gMutex);
 
-	int rowsPerThread = VISIBLE_HEIGHT / gNumThreads;
-	int remainder = VISIBLE_HEIGHT - rowsPerThread * gNumThreads;
-	int y = 0;
-
 	for (int i = 0; i < gNumThreads; i++)
 	{
-		// Distribute number of rows as evenly as possible
-		int rowsThisThread = rowsPerThread;
-		if (remainder > 0)
+		SDL_snprintf(name, sizeof(name), "Framebuffer filter %d", i);
+		threadIndices[i] = i;
+		gRenderThreadPool[i] = SDL_CreateThread(ConverterThread, name, &threadIndices[i]);
+		if (!gRenderThreadPool[i])
 		{
-			rowsThisThread++;
-			remainder--;
+			gNumThreads = i;
+			SDL_UnlockMutex(gMutex);
+			ShutdownRenderThreads();
+			gNumThreads = 1;
+			return;
 		}
-
-		SDL_snprintf(name, sizeof(name), "Filter%c-%03d-%03d", 'A' + i, y, y+rowsThisThread-1);
-
-		threadParams[i] = (ThreadParams) { .threadNum = i, .firstRow = y, .numRows = rowsThisThread };
-
-		// Create thread
-		gRenderThreadPool[i] = SDL_CreateThread(ConverterThread, name, &threadParams[i]);
-
-		y += rowsThisThread;
 	}
 
-	// Wait for all threads to be ready so they don't miss the condition when we start rendering
-	SDL_WaitCondition(gCondition_AllThreadsReady, gMutex);
 	SDL_UnlockMutex(gMutex);
 }
 
@@ -142,6 +152,20 @@ void ConvertFramebufferMT(color_t* colorBuffer)
 	GAME_ASSERT(gNumThreads != 0);
 
 	gFinalColor = colorBuffer;
+	gLastScalingType = gEffectiveScalingType;
+	gLastDithering = gGamePrefs.filterDithering;
+	SDL_memcpy(gLastPalette, gGamePalette.finalColors32, sizeof(gLastPalette));
+	SDL_memcpy(gLastPalette16, gGamePalette.finalColors16, sizeof(gLastPalette16));
+	size_t frameSize = (size_t) VISIBLE_WIDTH * VISIBLE_HEIGHT;
+	if (!gLastIndexedFrame || gLastWidth != VISIBLE_WIDTH || gLastHeight != VISIBLE_HEIGHT)
+	{
+		SDL_free(gLastIndexedFrame);
+		gLastIndexedFrame = SDL_malloc(frameSize);
+		gLastWidth = VISIBLE_WIDTH;
+		gLastHeight = VISIBLE_HEIGHT;
+	}
+	if (gLastIndexedFrame)
+		SDL_memcpy(gLastIndexedFrame, gIndexedFramebuffer, frameSize);
 
 	if (gNumThreads == 1)	// single-threaded: do rendering on main thread
 	{
@@ -150,15 +174,22 @@ void ConvertFramebufferMT(color_t* colorBuffer)
 	}
 
 	SDL_LockMutex(gMutex);
+	gPendingWorkers = gNumThreads;
+	gFrameGeneration++;
 	SDL_BroadcastCondition(gCondition_GetToWork);
-	SDL_WaitCondition(gCondition_AllThreadsReady, gMutex);
+	while (gPendingWorkers)
+		SDL_WaitCondition(gCondition_AllThreadsReady, gMutex);
 	SDL_UnlockMutex(gMutex);
 }
 
 void ShutdownRenderThreads(void)
 {
-	if (gNumThreads <= 1)
+	SDL_free(gLastIndexedFrame);
+	gLastIndexedFrame = NULL;
+
+	if (!gMutex)
 	{
+		gNumThreads = 0;
 		return;
 	}
 
@@ -176,7 +207,7 @@ void ShutdownRenderThreads(void)
 	}
 
 	gNumThreads = 0;
-	gNumThreadsReady = 0;
+	gPendingWorkers = 0;
 
 	SDL_DestroyMutex(gMutex);
 	SDL_DestroyCondition(gCondition_GetToWork);

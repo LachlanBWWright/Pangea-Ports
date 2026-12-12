@@ -48,7 +48,6 @@ static long OGL_MaxMemForVARType(Byte varType);
 static void	ConvertTextureToGrey(void *imageMemory, short width, short height, GLint srcFormat, GLint dataType);
 static void	ConvertTextureToColorAnaglyph(void *imageMemory, short width, short height, GLint srcFormat, GLint dataType);
 
-static void DrawBlueLine(GLint window_width, GLint window_height);
 static void ClearAllBuffersToBlack(void);
 
 /****************************/
@@ -325,12 +324,6 @@ void OGL_DisposeGameView(void)
 	GAME_ASSERT(gGameViewInfoPtr);
 
 
-		/***********************************************/
-		/* MAKE SURE TO CLEAR STEREO BUFFERS IF NEEDED */
-		/***********************************************/
-
-			/* SET BUFFER FOR SHUTTER GLASSES */
-
 	ClearAllBuffersToBlack();
 
 			/* KILL DEBUG FONT */
@@ -437,7 +430,7 @@ GLint			maxTexSize;
 	GAME_ASSERT(gGlClientActiveTextureProc);
 #endif
 
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
 	// Initialise the GLES2 fixed-function compatibility layer (shaders, VBOs, etc.)
 	COMPAT_GL_Init();
 #endif
@@ -611,28 +604,11 @@ OGLStyleDefType *styleDefPtr = &setupDefPtr->styles;
 static void ClearAllBuffersToBlack(void)
 {
 	glClearColor(0,0,0,1);
-	if (IsStereoShutter())
-	{
-		glDrawBuffer(GL_BACK_LEFT);
-		glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
-		glDrawBuffer(GL_BACK_RIGHT);
-		glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
-		SDL_GL_SwapWindow(gSDLWindow);
-		glDrawBuffer(GL_BACK_LEFT);
-		glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
-		glDrawBuffer(GL_BACK_RIGHT);
-		glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
-		SDL_GL_SwapWindow(gSDLWindow);
-		OGL_CheckError();
-	}
-	else
-	{
-		glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);		// clear buffer
-		SDL_GL_SwapWindow(gSDLWindow);
-		glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);		// clear buffer
-		SDL_GL_SwapWindow(gSDLWindow);
-		EndProfilePhase(PROFILE_PHASE_SWAP_BUFFERS);
-	}
+	glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+	SDL_GL_SwapWindow(gSDLWindow);
+	glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+	SDL_GL_SwapWindow(gSDLWindow);
+	EndProfilePhase(PROFILE_PHASE_SWAP_BUFFERS);
 	OGL_CheckError();
 }
 
@@ -762,21 +738,6 @@ void OGL_DrawScene(void (*drawRoutine)(void))
 #endif
 
 
-do_shutter:
-
-			/* SET BUFFER FOR SHUTTER GLASSES */
-
-	if (IsStereoShutter())
-	{
-		if (gAnaglyphPass == 0)
-			glDrawBuffer(GL_BACK_LEFT);
-		else
-			glDrawBuffer(GL_BACK_RIGHT);
-
-		if (OGL_CheckError())
-			DoFatalAlert("OGL_DrawScene: glDrawBuffer()");
-	}
-
 				/*****************/
 				/* CLEAR BUFFERS */
 				/*****************/
@@ -887,10 +848,7 @@ do_anaglyph:
 		gAnaglyphPass++;
 		if (gAnaglyphPass == 1)
 		{
-			if (IsStereoAnaglyph())		// anaglyph doesn't need to clear the backbuffer on the 2nd pass
-				goto do_anaglyph;
-			else						// but shutters have separate buffers so they do need to clear the buffers
-				goto do_shutter;
+			goto do_anaglyph;
 		}
 	}
 
@@ -1097,11 +1055,6 @@ do_anaglyph:
 			/* END RENDER */
 			/**************/
 
-	if (IsStereoShutter())
-		DrawBlueLine(gGameWindowWidth, gGameWindowHeight);
-
-
-
            /* SWAP THE BUFFS */
 
 	StartProfilePhase(PROFILE_PHASE_SWAP_BUFFERS);
@@ -1123,82 +1076,6 @@ do_anaglyph:
 
 	EndProfilePhase(PROFILE_PHASE_SWAP_BUFFERS);
 	}
-
-/***************** DRAW BLUE LINE ************************/
-//
-// for stereo blue-line stuff
-//
-
-static void DrawBlueLine(GLint window_width, GLint window_height)
-{
-	glPushAttrib(GL_ALL_ATTRIB_BITS);
-
-	glDisable(GL_ALPHA_TEST);
-	glDisable(GL_BLEND);
-	glDisable(GL_COLOR_LOGIC_OP);
-	glDisable(GL_COLOR_MATERIAL);
-	glDisable(GL_DEPTH_TEST);
-	glDisable(GL_DITHER);
-	glDisable(GL_FOG);
-	glDisable(GL_LIGHTING);
-	glDisable(GL_LINE_SMOOTH);
-	glDisable(GL_LINE_STIPPLE);
-	glDisable(GL_SCISSOR_TEST);
-	glDisable(GL_TEXTURE_1D);
-	glDisable(GL_TEXTURE_2D);
-	glDisable(GL_TEXTURE_3D);
-
-	for (GLenum buffer = GL_BACK_LEFT; buffer <= GL_BACK_RIGHT; buffer++)
-	{
-		GLint matrixMode;
-		GLint vp[4];
-
-		glDrawBuffer(buffer);
-
-		glGetIntegerv(GL_VIEWPORT, vp);
-		glViewport(0, 0, window_width, window_height);
-
-		glGetIntegerv(GL_MATRIX_MODE, &matrixMode);
-		glMatrixMode(GL_PROJECTION);
-		glPushMatrix();
-		glLoadIdentity();
-
-		glMatrixMode(GL_MODELVIEW);
-		glPushMatrix();
-		glLoadIdentity();
-		glScalef(2.0f / window_width, -2.0f / window_height, 1.0f);
-		glTranslatef(-window_width / 2.0f, -window_height / 2.0f, 0.0f);
-
-		// draw sync lines
-		OGL_SetColor4f(0.0f, 0.0f, 0.0f, 1);
-		glBegin(GL_LINES); // Draw a background line
-			glVertex3f(0.0f, window_height - 0.5f, 0.0f);
-			glVertex3f(window_width, window_height - 0.5f, 0.0f);
-		glEnd();
-		OGL_SetColor4f(0.0f, 0.0f, 1.0f, 1);
-		glBegin(GL_LINES); // Draw a line of the correct length (the cross over is about 40% across the screen from the left
-			glVertex3f(0.0f, window_height - 0.5f, 0.0f);
-			if(buffer == GL_BACK_LEFT)
-				glVertex3f(window_width * 0.30f, window_height - 0.5f, 0.0f);
-			else
-				glVertex3f(window_width * 0.80f, window_height - 0.5f, 0.0f);
-		glEnd();
-
-		glPopMatrix();
-		glMatrixMode(GL_PROJECTION);
-		glPopMatrix();
-		glMatrixMode(matrixMode);
-
-		glViewport(vp[0], vp[1], vp[2], vp[3]);
-	}
-	glPopAttrib();
-
-	if (OGL_CheckError())
-		DoFatalAlert("DrawBlueLine failed");
-
-}
-
-
 
 /********************** OGL: GET CURRENT VIEWPORT ********************/
 //
@@ -1314,9 +1191,10 @@ GLuint	textureName;
 			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 		}
 	}
+#endif
 
-	// WebGL 1 only supports a limited set of format/type combinations.
-	// Convert incompatible legacy Mac formats to GL_RGBA / GL_UNSIGNED_BYTE.
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+	// Convert legacy desktop formats to GL_RGBA / GL_UNSIGNED_BYTE.
 	void* convertedPixels = NULL;
 	if (dataType == GL_UNSIGNED_SHORT_1_5_5_5_REV && srcFormat == GL_BGRA)
 	{
@@ -1385,7 +1263,7 @@ GLuint	textureName;
 			destFormat = srcFormat;
 	}
 	if (convertedPixels) imageMemory = convertedPixels;
-#endif // __EMSCRIPTEN__
+#endif
 
 #if 0
 	if (textureInRAM)
@@ -1402,7 +1280,7 @@ GLuint	textureName;
 				dataType,								// size of each r,g,b
 				imageMemory);							// pointer to the actual texture pixels
 
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
 	if (convertedPixels)
 		free(convertedPixels);
 #endif
@@ -1811,17 +1689,6 @@ uint32_t	a;
 	}
 
 }
-
-
-/************************ OGL:  RAM TEXTURE HAS CHANGED ***********************/
-
-void OGL_RAMTextureHasChanged(GLuint textureName, short width, short height, uint32_t *pixels)
-{
-	glBindTexture(GL_TEXTURE_2D, textureName);				// this is now the currently active texture
-
-	glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, pixels);
-}
-
 
 
 /****************** OGL: TEXTURE SET OPENGL TEXTURE **************************/

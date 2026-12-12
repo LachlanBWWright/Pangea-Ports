@@ -189,7 +189,7 @@ void DisposeLensFlares(void)
 	{
 		if (gFlareMeshes[i])
 		{
-			Q3TriMeshData_Dispose(gFlareMeshes[i]);
+			Render_DisposeMesh(gFlareMeshes[i]);
 			gFlareMeshes[i] = nil;
 		}
 	}

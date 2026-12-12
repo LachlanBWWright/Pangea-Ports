@@ -246,6 +246,13 @@ long		i;
 //
 
 
+static int32_t ReadPlayfieldOffset(const void* field)
+{
+	uint32_t value;
+	SDL_memcpy(&value, field, sizeof(value));
+	return (int32_t) SDL_Swap32BE(value);
+}
+
 void LoadTileSet(const char* fileName)
 {
 Ptr	tileSetPtr					= nil;
@@ -262,11 +269,11 @@ int16_t* tileXparentList		= nil;
 
 			/* GET OFFSETS */
 
-	int offsetToTileDefinitions			= UnpackI32BEInPlace(tileSetPtr+6)+2;		// base + offset + 2 (skip # tiles word)
-	int offsetToXlateTable				= UnpackI32BEInPlace(tileSetPtr+10)+2;	// base + offset + 2 (skip # entries word)
-	int offsetToTileAttributes			= UnpackI32BEInPlace(tileSetPtr+14)+2;	// base + offset + 2 (skip # entries word)
-	int offsetToTileAnimList			= UnpackI32BEInPlace(tileSetPtr+22)+2;
-	int offsetToTileXparentColorList	= UnpackI32BEInPlace(tileSetPtr+26)+2;
+	int offsetToTileDefinitions			= ReadPlayfieldOffset(tileSetPtr + 6) + 2;
+	int offsetToXlateTable				= ReadPlayfieldOffset(tileSetPtr + 10) + 2;
+	int offsetToTileAttributes			= ReadPlayfieldOffset(tileSetPtr + 14) + 2;
+	int offsetToTileAnimList			= ReadPlayfieldOffset(tileSetPtr + 22) + 2;
+	int offsetToTileXparentColorList	= ReadPlayfieldOffset(tileSetPtr + 26) + 2;
 
 	GAME_ASSERT(offsetToTileDefinitions	< offsetToXlateTable);
 	GAME_ASSERT(offsetToXlateTable		< offsetToTileAttributes);
@@ -275,11 +282,10 @@ int16_t* tileXparentList		= nil;
 
 			/* GET ENTRY COUNTS */
 
-	/*int numTileDefinitions		=*/   UnpackI16BEInPlace(tileSetPtr + offsetToTileDefinitions			- 2	);
-	int numXlateEntries					= UnpackI16BEInPlace(tileSetPtr + offsetToXlateTable				- 2	);
-	int numTileAttributeEntries			= UnpackI16BEInPlace(tileSetPtr + offsetToTileAttributes			- 2	);
-	gNumTileAnims						= UnpackI16BEInPlace(tileSetPtr + offsetToTileAnimList			- 2	);
-	int numTileXparentColors			= UnpackI16BEInPlace(tileSetPtr + offsetToTileXparentColorList	- 2	);
+	int numXlateEntries					= UnpackI16BE(tileSetPtr + offsetToXlateTable - 2);
+	int numTileAttributeEntries			= UnpackI16BE(tileSetPtr + offsetToTileAttributes - 2);
+	gNumTileAnims						= UnpackI16BE(tileSetPtr + offsetToTileAnimList - 2);
+	int numTileXparentColors			= UnpackI16BE(tileSetPtr + offsetToTileXparentColorList - 2);
 
 			/* GET POINTERS TO TABLES */
 
@@ -425,8 +431,8 @@ Ptr		bytePtr,pfPtr;
 	pfPtr = *gPlayfieldHandle;										// get fixed ptr
 
 
-	int32_t offsetToMapImage		= UnpackI32BEInPlace(pfPtr + 2);
-	int32_t offsetToAltMap			= UnpackI32BEInPlace(pfPtr + 10);
+	int32_t offsetToMapImage		= ReadPlayfieldOffset(pfPtr + 2);
+	int32_t offsetToAltMap		= ReadPlayfieldOffset(pfPtr + 10);
 
 				/* BUILD MAP ARRAY */
 
@@ -590,7 +596,7 @@ ObjectEntryType *lastPtr;
 
 					/* GET BASIC INFO */
 
-	offset = UnpackI32BE(*gPlayfieldHandle + 6);				// get offset to OBJECT_LIST
+	offset = ReadPlayfieldOffset(*gPlayfieldHandle + 6);				// get offset to OBJECT_LIST
 	gNumItems = UnpackI16BE(*gPlayfieldHandle + offset);		// get # items in file
 	if (gNumItems == 0)
 		return;
@@ -654,8 +660,8 @@ void ScrollPlayfield(void)
 	{
 		int32_t dx = gOldScrollX - gScrollX;
 		int32_t dy = gOldScrollY - gScrollY;
-		gTweenedScrollX = gScrollX + Fix32_Int(Fix32_Mul(dx << 16, gOneMinusTweenFrameFactor.L));
-		gTweenedScrollY = gScrollY + Fix32_Int(Fix32_Mul(dy << 16, gOneMinusTweenFrameFactor.L));
+		gTweenedScrollX = gScrollX + Fix32_Int(Fix32_Mul(dx * 65536, gOneMinusTweenFrameFactor.L));
+		gTweenedScrollY = gScrollY + Fix32_Int(Fix32_Mul(dy * 65536, gOneMinusTweenFrameFactor.L));
 	}
 	
 	gScrollCol = gTweenedScrollX / TILE_SIZE;			// get new row/col
@@ -706,10 +712,10 @@ void StopScrollingPlayfield(void)
 
 void SetItemDeleteWindow(void)
 {
-	gItemDeleteWindow_Top = (gScrollRow-ITEM_WINDOW_TOP-OUTER_SIZE)<<TILE_SIZE_SH;
-	gItemDeleteWindow_Bottom = (gScrollRow+PF_TILE_HEIGHT+ITEM_WINDOW_BOTTOM+OUTER_SIZE)<<TILE_SIZE_SH;
-	gItemDeleteWindow_Left = (gScrollCol-ITEM_WINDOW_LEFT-OUTER_SIZE)<<TILE_SIZE_SH;
-	gItemDeleteWindow_Right = (gScrollCol+PF_TILE_WIDTH+ITEM_WINDOW_RIGHT+OUTER_SIZE)<<TILE_SIZE_SH;
+	gItemDeleteWindow_Top = (gScrollRow - ITEM_WINDOW_TOP - OUTER_SIZE) * TILE_SIZE;
+	gItemDeleteWindow_Bottom = (gScrollRow + PF_TILE_HEIGHT + ITEM_WINDOW_BOTTOM + OUTER_SIZE) * TILE_SIZE;
+	gItemDeleteWindow_Left = (gScrollCol - ITEM_WINDOW_LEFT - OUTER_SIZE) * TILE_SIZE;
+	gItemDeleteWindow_Right = (gScrollCol + PF_TILE_WIDTH + ITEM_WINDOW_RIGHT + OUTER_SIZE) * TILE_SIZE;
 }
 
 /****************** SCROLL PLAYFIELD: DOWN **********************/

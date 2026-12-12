@@ -21,16 +21,30 @@ Repository-level workflows live in [`.github/workflows`](./.github/workflows) an
 
 ### PR validation (`pull_request` to `dev` or `main`)
 
-- Linux native build smoke tests for all eight games
+- Linux builds and headless gameplay launches for all eight games
 - Static monorepo validation of:
   - `scripts/ports.py` hook/staging metadata
   - GitHub Pages staging layout expectations
   - the root TabView landing page and Billy Frontier hook docs
   - Bugdom 2 Android icon wiring
-- Existing browser smoke tests reused where they already exist:
-  - `Bugdom-android/test_wasm_browser.py`
-  - `Bugdom2-Android/tests/playwright/docs.spec.js`
-- Android emulator launch smoke for `Bugdom2-Android`
+- WebGL gameplay and level-start tests for all eight games, with checks for
+  renderer errors, runtime map loading, wireframe, and framebuffer transfers
+- Shared render buffer tests and Lua runtime and game sample tests
+- Android emulator launch and log checks for all eight games
+
+To run the browser tests against the staged output of a local WASM build:
+
+```sh
+python3 -m pip install playwright pillow
+python3 -m playwright install chromium
+PANGEA_TEST_GAME=Bugdom-android python3 -m unittest -v tests.test_gameplay_browser
+```
+
+Omit `PANGEA_TEST_GAME` to test all eight built ports. Set
+`PANGEA_TEST_BUILD_DIR` to use an alternate build directory for a single game,
+or `PANGEA_TEST_CHROMIUM` to use an installed Chrome executable.
+Set `PANGEA_TEST_ARTIFACTS` to retain a screenshot and recent browser messages
+when a gameplay case fails.
 
 ### Build / publish workflow
 

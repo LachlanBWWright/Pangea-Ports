@@ -8,6 +8,7 @@
 /***************/
 
 #include "game.h"
+#include "RenderBuffer.h"
 
 
 /****************************/
@@ -178,7 +179,7 @@ void DisposeFences(void)
 		{
 			if (gFenceSegmentMeshes[f][s] != nil)
 			{
-				Q3TriMeshData_Dispose(gFenceSegmentMeshes[f][s]);
+				Render_DisposeMesh(gFenceSegmentMeshes[f][s]);
 				gFenceSegmentMeshes[f][s] = nil;
 			}
 		}
@@ -643,10 +644,13 @@ static void SubmitFence(int f, float camX, float camZ, uint16_t slot)
 		}
 
 		// Set points
-		tmd->points[0] = (TQ3Point3D){x0, y0, z0};
-		tmd->points[1] = (TQ3Point3D){x0, y0_top, z0};
-		tmd->points[2] = (TQ3Point3D){x1, y1, z1};
-		tmd->points[3] = (TQ3Point3D){x1, y1_top, z1};
+		const TQ3Point3D points[] = {
+			{x0, y0, z0}, {x0, y0_top, z0}, {x1, y1, z1}, {x1, y1_top, z1},
+		};
+		if (RenderBuffer_Update(tmd->points, points, sizeof(points)))
+		{
+			Render_InvalidateMeshCachePtr(tmd->points);
+		}
 
 		// Update bbox
 		tmd->bBox.isEmpty = false;
@@ -659,10 +663,11 @@ static void SubmitFence(int f, float camX, float camZ, uint16_t slot)
 
 				// UVs
 		float nextU = u + Q3Point3D_Distance(&tmd->points[0], &tmd->points[2]) * gFenceTextureW[type];
-		tmd->vertexUVs[0] = (TQ3Param2D){u, 1};
-		tmd->vertexUVs[1] = (TQ3Param2D){u, 0};
-		tmd->vertexUVs[2] = (TQ3Param2D){nextU, 1};
-		tmd->vertexUVs[3] = (TQ3Param2D){nextU, 0};
+		const TQ3Param2D uvs[] = {{u, 1}, {u, 0}, {nextU, 1}, {nextU, 0}};
+		if (RenderBuffer_Update(tmd->vertexUVs, uvs, sizeof(uvs)))
+		{
+			Render_InvalidateMeshCachePtr(tmd->vertexUVs);
+		}
 		u = nextU;
 
 		// Vertex Colors (Autofade)
@@ -670,11 +675,14 @@ static void SubmitFence(int f, float camX, float camZ, uint16_t slot)
 		{
 			float dist0 = CalcQuickDistance(camX, camZ, x0, z0);
 			float fade0 = (dist0 < gAutoFadeStartDist) ? 1.0f : SDL_max(0.0f, 1.0f - (dist0 - gAutoFadeStartDist) / AUTO_FADE_RANGE);
-			tmd->vertexColors[0].a = tmd->vertexColors[1].a = fade0;
-
 			float dist1 = CalcQuickDistance(camX, camZ, x1, z1);
 			float fade1 = (dist1 < gAutoFadeStartDist) ? 1.0f : SDL_max(0.0f, 1.0f - (dist1 - gAutoFadeStartDist) / AUTO_FADE_RANGE);
-			tmd->vertexColors[2].a = tmd->vertexColors[3].a = fade1;
+			if (tmd->vertexColors[0].a != fade0 || tmd->vertexColors[2].a != fade1)
+			{
+				tmd->vertexColors[0].a = tmd->vertexColors[1].a = fade0;
+				tmd->vertexColors[2].a = tmd->vertexColors[3].a = fade1;
+				Render_InvalidateMeshCachePtr(tmd->vertexColors);
+			}
 		}
 
 		// Normals (Gouraud)
@@ -689,10 +697,12 @@ static void SubmitFence(int f, float camX, float camZ, uint16_t slot)
 			float faceNormalZ = -(x1 - x0);
 			TQ3Vector3D normal = {faceNormalX, 0, faceNormalZ};
 			Q3Vector3D_Normalize(&normal, &normal);
-			tmd->vertexNormals[0] = tmd->vertexNormals[1] = tmd->vertexNormals[2] = tmd->vertexNormals[3] = normal;
+			const TQ3Vector3D normals[] = {normal, normal, normal, normal};
+			if (RenderBuffer_Update(tmd->vertexNormals, normals, sizeof(normals)))
+			{
+				Render_InvalidateMeshCachePtr(tmd->vertexNormals);
+			}
 		}
-
-		Render_InvalidateMeshCacheForMesh(tmd);
 
 		// Submit this segment
 		Render_SubmitMesh(tmd, nil, &gFenceRenderMods[f], nil, slot);

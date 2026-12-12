@@ -1,6 +1,6 @@
 #pragma once
 
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
 // WebGL/Emscripten path: glActiveTexture is a core GLES2 function.
 // glClientActiveTexture is provided by our gl_compat layer.
 // ModernGL_Init() must be called once after context creation to initialize

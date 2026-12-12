@@ -632,15 +632,32 @@ static void reset_objects(void)
 	memset(gDeferredDeletions, 0, sizeof(gDeferredDeletions));
 }
 
-static void reset_scripted_objects(void)
+static bool is_scripted_object(const RegisteredObject* object)
 {
-	if (gBackend)
-		PangeaScriptBackend_ResetObjectStates(gBackend);
+	if (object->ops == &kScriptedOps)
+		return true;
+	for (int i = 0; i < object->tagCount; i++)
+	{
+		if (strcmp(object->tags[i], "customObject") == 0)
+			return true;
+	}
+	return false;
+}
+
+static void reset_scripted_objects(const PangeaScriptFrameContext* frame)
+{
 	for (int i = 0; i < PANGEA_SCRIPT_MAX_OBJECTS; i++)
 	{
-		if (gRegisteredObjects[i].active && gRegisteredObjects[i].ops == &kScriptedOps)
-			clear_registered_object(&gRegisteredObjects[i]);
+		RegisteredObject* object = &gRegisteredObjects[i];
+		if (!object->active || !is_scripted_object(object))
+			continue;
+
+		const PangeaScriptObjectHandle handle = {i + 1, object->generation};
+		if (!PangeaScript_DeleteObject(handle))
+			(void)PangeaScript_ApplyObjectLifecycle(handle, frame, PANGEA_SCRIPT_OBJECT_DESTROY);
 	}
+	if (gBackend)
+		PangeaScriptBackend_ResetObjectStates(gBackend);
 	memset(gTriggerContacts, 0, sizeof(gTriggerContacts));
 	memset(gDeferredDeletions, 0, sizeof(gDeferredDeletions));
 }
@@ -1458,7 +1475,6 @@ PangeaScriptStatus PangeaScript_LoadLevelConfig(int levelNum)
 	reset_level_config_objects(&resetFrame);
 	gItemRemapCount = 0;
 	clear_level_settings();
-	reset_scripted_objects();
 	gParsedConfig = *parsedConfig;
 	free(parsedConfig);
 	scriptPath = gParsedConfig.level.scriptPath;
@@ -2023,11 +2039,13 @@ static PangeaScriptStatus call_object_event(PangeaScriptObjectHandle handle, con
 	gHasCurrentCallbackFrame = true;
 	gCurrentCallbackObject = handle;
 	gHasCurrentCallbackObject = true;
-	gCurrentObjectFrameResult = strcmp(event, "update") == 0 ? outResult : NULL;
+	const bool updating = strcmp(event, "update") == 0;
+	gCurrentObjectFrameResult = updating ? outResult : NULL;
 	if (destroying)
 		object->destroying = true;
 	PangeaScriptStatus status = PangeaScriptBackend_CallObjectFrameHook(gBackend, &context, outResult, backendError, (int)sizeof(backendError));
-	PangeaScript_RecordLifecycleEvent(event, handle, status);
+	if (!updating || status != PANGEA_SCRIPT_OK)
+		PangeaScript_RecordLifecycleEvent(event, handle, status);
 	if (resolve_registered_object(handle) == object)
 		object->destroying = previousDestroying;
 	gCurrentCallbackFrame = previousFrame;
@@ -3705,7 +3723,12 @@ bool PangeaScript_DeleteObject(PangeaScriptObjectHandle handle)
 
 PangeaScriptStatus PangeaScript_RegisterNativeItems(const PangeaScriptNativeItem* items, int count)
 {
-	if (count < 0 || count > PANGEA_SCRIPT_MAX_NATIVE_ITEMS || (count > 0 && !items))
+	if (count > PANGEA_SCRIPT_MAX_NATIVE_ITEMS)
+	{
+		set_error(PANGEA_SCRIPT_BAD_ARGUMENT, "Native item catalog exceeds the runtime capacity");
+		return PANGEA_SCRIPT_BAD_ARGUMENT;
+	}
+	if (count < 0 || (count > 0 && !items))
 	{
 		char message[128];
 		snprintf(message, sizeof(message), "Native item registration count %d must fit 0..%d and include its records", count, PANGEA_SCRIPT_MAX_NATIVE_ITEMS);
@@ -3905,6 +3928,13 @@ int PangeaScript_ResolveNativeItemType(const char* id)
 	return -1;
 }
 
+static PangeaScriptStatus reject_native_spawn(PangeaScriptStatus status, const char* message)
+{
+	gLastStatus = status;
+	snprintf(gLastError, sizeof(gLastError), "%s", message);
+	return status;
+}
+
 PangeaScriptStatus PangeaScript_SpawnNative(const char* id, float x, float y, float z, const int params[4], PangeaScriptObjectHandle* outHandle)
 {
 	if (gRetiringRuntime)
@@ -3914,27 +3944,15 @@ PangeaScriptStatus PangeaScript_SpawnNative(const char* id, float x, float y, fl
 		return PANGEA_SCRIPT_INCOMPATIBLE_ITEM;
 	}
 	if (!id || !id[0])
-	{
-		set_error(PANGEA_SCRIPT_BAD_ARGUMENT, "Native item ID is required");
-		return PANGEA_SCRIPT_BAD_ARGUMENT;
-	}
+		return reject_native_spawn(PANGEA_SCRIPT_BAD_ARGUMENT, "Native item ID is required");
 	if (!isfinite(x) || !isfinite(y) || !isfinite(z))
-	{
-		set_error(PANGEA_SCRIPT_BAD_ARGUMENT, "Native item position must contain finite coordinates");
-		return PANGEA_SCRIPT_BAD_ARGUMENT;
-	}
+		return reject_native_spawn(PANGEA_SCRIPT_BAD_ARGUMENT, "Native item position must contain finite coordinates");
 	if (!params)
-	{
-		set_error(PANGEA_SCRIPT_BAD_ARGUMENT, "Native item parameters are required");
-		return PANGEA_SCRIPT_BAD_ARGUMENT;
-	}
+		return reject_native_spawn(PANGEA_SCRIPT_BAD_ARGUMENT, "Native item parameters are required");
 	for (int i = 0; i < 4; i++)
 	{
 		if (params[i] < 0 || params[i] > 255)
-		{
-			set_error(PANGEA_SCRIPT_BAD_ARGUMENT, "Native item parameters must be in the byte range 0-255");
-			return PANGEA_SCRIPT_BAD_ARGUMENT;
-		}
+			return reject_native_spawn(PANGEA_SCRIPT_BAD_ARGUMENT, "Native item parameters must be in the byte range 0-255");
 	}
 
 	if (gGameInfo.spawnNative)
@@ -3957,10 +3975,10 @@ PangeaScriptStatus PangeaScript_SpawnNative(const char* id, float x, float y, fl
 		{
 			char message[256];
 			snprintf(message, sizeof(message), "Native item '%s' has no initializer or its required level assets are unavailable", id);
-			set_error(status, message);
+			return reject_native_spawn(status, message);
 		}
 		else if (status == PANGEA_SCRIPT_BAD_ARGUMENT)
-			set_error(status, "Native item ID, position, or parameters are invalid");
+			return reject_native_spawn(status, "Native item ID, position, or parameters are invalid");
 		else
 			set_error(status, "Native item initializer failed or synthetic item capacity is exhausted");
 		return status;
@@ -3975,8 +3993,7 @@ PangeaScriptStatus PangeaScript_SpawnNative(const char* id, float x, float y, fl
 		}
 	}
 
-	set_error(PANGEA_SCRIPT_INCOMPATIBLE_ITEM, "The native item ID is not registered for this game");
-	return PANGEA_SCRIPT_INCOMPATIBLE_ITEM;
+	return reject_native_spawn(PANGEA_SCRIPT_INCOMPATIBLE_ITEM, "The native item ID is not registered for this game");
 }
 
 void PangeaScript_Log(PangeaScriptLogLevel level, const char* source, const char* message)
@@ -4048,7 +4065,7 @@ const char* PangeaScript_GetStatusActiveScriptPath(void) { return gActiveScriptP
 #ifdef __EMSCRIPTEN__
 EMSCRIPTEN_KEEPALIVE
 #endif
-const char* PangeaScript_GetStatusLastError(void) { return gLastError[0] ? gLastError : gLastRuntimeError; }
+const char* PangeaScript_GetStatusLastError(void) { return gLastRuntimeError; }
 
 #ifdef __EMSCRIPTEN__
 EMSCRIPTEN_KEEPALIVE

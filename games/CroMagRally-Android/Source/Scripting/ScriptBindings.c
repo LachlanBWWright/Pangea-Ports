@@ -42,7 +42,9 @@ EMSCRIPTEN_KEEPALIVE int CroMagScript_ProbeRaceCompletionJS(void)
 EMSCRIPTEN_KEEPALIVE int CroMagScript_ProbeRaceProgressJS(void)
 {
 	CroMagScript_OnCheckpointReached(0, 1);
-	CroMagScript_OnLapComplete(0, 1);
+	gPlayerInfo[0].lapNum = -1;
+	NextLap(0);
+	NextLap(0);
 	PlayerCompletedRace(0);
 	return 0;
 }
