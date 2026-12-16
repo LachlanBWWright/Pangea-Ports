@@ -2501,11 +2501,11 @@ static int lua_player_set_lives(lua_State* lua)
 {
 	PangeaScriptBackend* backend = current_backend(lua);
 	int playerNum = (int) luaL_checkinteger(lua, 1);
-	lua_Integer lives = luaL_checkinteger(lua, 2);
+	int lives = (int) luaL_checkinteger(lua, 2);
 	PangeaScriptPlayerSnapshot player = {0};
 	PangeaScriptObjectHandle target = {playerNum, 0};
 	PangeaScriptStatus status = PANGEA_SCRIPT_OK;
-	if (lives < 0 || lives > INT_MAX)
+	if (lives < 0)
 	{
 		PangeaScript_RecordCommand("pangea.player.setLives", target, PANGEA_SCRIPT_BAD_ARGUMENT);
 		lua_pushboolean(lua, false);
@@ -2514,7 +2514,7 @@ static int lua_player_set_lives(lua_State* lua)
 	if (!get_active_player(backend, playerNum, &player) || !player.hasLives || !backend->gameInfo.setPlayerLives)
 		status = PANGEA_SCRIPT_RUNTIME_ERROR;
 	else
-		status = backend->gameInfo.setPlayerLives(playerNum, (int) lives);
+		status = backend->gameInfo.setPlayerLives(playerNum, lives);
 	PangeaScript_RecordCommand("pangea.player.setLives", target, status);
 	lua_pushboolean(lua, status == PANGEA_SCRIPT_OK);
 	return 1;

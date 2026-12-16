@@ -54,6 +54,13 @@ static int32_t ReadShapeNativeI32(const void* data)
 	return value;
 }
 
+static int32_t ReadUnpackedShapeOffset(const void* data)
+{
+	int32_t offset;
+	SDL_memcpy(&offset, data, sizeof(offset));
+	return offset;
+}
+
 static int32_t UnpackShapeI32(void* data)
 {
 	int32_t value = ReadShapeTableI32(data);

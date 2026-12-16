@@ -11,6 +11,16 @@
 
 #include "game.h"
 #include "ScriptRules.h"
+#if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
+#include "LegacyGLDepthProbe.h"
+static LegacyGLDepthProbe gLensFlareDepthProbe[2];
+
+void DisposeLensFlareDepthProbe(void)
+{
+	LegacyGLDepthProbeDispose(&gLensFlareDepthProbe[0]);
+	LegacyGLDepthProbeDispose(&gLensFlareDepthProbe[1]);
+}
+#endif
 
 /****************************/
 /*    PROTOTYPES            */

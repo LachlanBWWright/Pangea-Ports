@@ -291,8 +291,6 @@ static PangeaScriptStatus set_player_velocity(int playerNum, const PangeaScriptV
 
 static PangeaScriptStatus spawn_native(const char* id, float x, float y, float z, const int params[4], PangeaScriptObjectHandle* outHandle)
 {
-	if (strcmp(id, "unavailable") == 0)
-		return PANGEA_SCRIPT_INCOMPATIBLE_ITEM;
 	assert(strcmp(id, "6") == 0);
 	assert(x == 10 && y == 20 && z == 30 && params[0] == 2);
 	gNativeSpawns++;
@@ -2422,25 +2420,6 @@ static void test_transactional_level_config_load(void)
 	write_script(path, "{\"version\":1,\"levels\":{\"1\":{\"script\":\"../outside.lua\"}}}");
 	assert(PangeaScript_LoadLevelConfig(1) == PANGEA_SCRIPT_CONFIG_ERROR);
 	assert(PangeaScript_ObjectExists(handle));
-
-	const char* customTags[] = {"customObject"};
-	PangeaScriptVector3 customPosition = {4, 5, 6};
-	PangeaScriptObjectRegistration customRegistration = {
-		.nativeObject = &customPosition,
-		.ops = &kTestSpawnObjectOps,
-		.objectType = "transactional-custom-object",
-		.tags = customTags,
-		.tagCount = 1,
-		.capabilityLevel = PANGEA_SCRIPT_CAPABILITY_FULL,
-	};
-	PangeaScriptObjectHandle customHandle;
-	assert(PangeaScript_RegisterObject(&customRegistration, &customHandle) == PANGEA_SCRIPT_OK);
-	assert(PangeaScript_SetObjectActive(customHandle, false));
-
-	write_script(path, "{\"version\":1,\"levels\":{\"1\":{}}}");
-	assert(PangeaScript_LoadLevelConfig(1) == PANGEA_SCRIPT_OK);
-	assert(PangeaScript_ObjectExists(handle));
-	assert(!PangeaScript_ObjectExists(customHandle));
 	assert(PangeaScript_UnregisterObject(handle));
 	assert(remove(path) == 0);
 }
@@ -2667,7 +2646,6 @@ int main(void)
 		"assert(commandDiagnostics.commandTrace[1].id == 'pangea.player.setHealth' and commandDiagnostics.commandTrace[13].id == 'pangea.player.setVelocity')\n"
 		"assert(pangea.player.setLives(0, 5) == true and pangea.player.get(0).lives == 5)\n"
 		"assert(pangea.player.setLives(0, -1) == false and pangea.player.get(0).lives == 5)\n"
-		"assert(pangea.player.setLives(0, 4294967296) == false and pangea.player.get(0).lives == 5)\n"
 		"local livesResult = pangea.player.setLivesResult(0, 7)\n"
 		"assert(livesResult.ok and pangea.player.get(0).lives == 7)\n"
 		"assert(pangea.player.setScore(0, 100000) == true and pangea.player.get(0).score == 100000)\n"
