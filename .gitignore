@@ -23,3 +23,4 @@ frontend/public/generated/
 games/BillyFrontier-Android/extern/SDL/
 **/extern/SDL3-*/
 **/extern/SDL3/
+**/android/app/.cxx/

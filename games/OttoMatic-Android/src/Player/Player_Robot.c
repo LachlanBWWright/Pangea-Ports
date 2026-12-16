@@ -2911,6 +2911,7 @@ float		fistSize = 30.0f * gPlayerInfo.scale;
 	}
 }
 
+#ifdef PANGEA_ENABLE_SCRIPTING
 int OttoScript_ProbePunchWeaponJS(void)
 {
 	static OGLPoint3D fistOff = {0, -12, 0};
@@ -2948,6 +2949,7 @@ int OttoScript_ProbePunchWeaponJS(void)
 	gPlayerInfo.objNode->PunchCanHurt = savedPunchCanHurt;
 	return hit;
 }
+#endif
 
 
 #pragma mark -
