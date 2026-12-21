@@ -56,6 +56,7 @@ typedef struct PangeaPresentationRow
 typedef struct PangeaPresentationNative
 {
 	bool positionalAudio;
+	bool customAudio;
 	bool attachedEffects;
 	bool text;
 	bool choices;

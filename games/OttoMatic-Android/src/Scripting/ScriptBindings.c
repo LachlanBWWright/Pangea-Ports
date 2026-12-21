@@ -489,6 +489,32 @@ static void UpdateScriptedPlatformVelocity(ObjNode* node, OGLPoint3D previousPos
 	node->Delta = gDelta;
 }
 
+static void CheckScriptedEnemyPlayerContact(ObjNode* enemy)
+{
+	if (!(enemy->CType & CTYPE_HURTME) || enemy->Damage <= 0.0f ||
+		(enemy->StatusBits & STATUS_BIT_NOCOLLISION) || !gPlayerInfo.objNode || !gPlayerInfo.objNode->Skeleton)
+		return;
+	for (int i = 0; i < enemy->NumCollisionBoxes; i++)
+	{
+		const CollisionBoxType* box = &enemy->CollisionBoxes[i];
+		if (DoSimpleBoxCollisionAgainstPlayer(box->top, box->bottom, box->left, box->right, box->front, box->back))
+		{
+			(void) PlayerGotHit(enemy, 0);
+			break;
+		}
+	}
+}
+
+static void DispatchAnimationComplete(ObjNode* node)
+{
+	if (!node->Skeleton || !node->Skeleton->AnimHasStopped || node->ScriptAnimationCompletionSent)
+		return;
+	node->ScriptAnimationCompletionSent = true;
+	PangeaScriptObjectHandle handle = {node->ScriptObjectID, node->ScriptObjectGeneration};
+	if (PangeaScript_ObjectExists(handle))
+		(void) PangeaScript_CallObjectEvent(handle, &gCurrentFrameContext, "animationComplete");
+}
+
 static void MoveScriptedCustomObject(ObjNode* theNode)
 {
 	OGLPoint3D previousPosition = theNode->Coord;
@@ -517,16 +543,12 @@ static void MoveScriptedCustomObject(ObjNode* theNode)
 		DeleteObject(theNode);
 		return;
 	}
-	if (theNode->Skeleton && theNode->Skeleton->AnimHasStopped && !theNode->ScriptAnimationCompletionSent)
-	{
-		PangeaScriptObjectHandle handle = { theNode->ScriptObjectID, theNode->ScriptObjectGeneration };
-		if (PangeaScript_ObjectExists(handle))
-			(void) PangeaScript_CallObjectEvent(handle, &gCurrentFrameContext, "animationComplete");
-		theNode->ScriptAnimationCompletionSent = true;
-	}
+	DispatchAnimationComplete(theNode);
+	if (theNode->CType == INVALID_NODE_FLAG || theNode->ScriptDeleteRequested) return;
 	UpdateScriptedPlatformVelocity(theNode, previousPosition, gCurrentFrameContext.deltaSeconds);
 	UpdateObject(theNode);
 	OttoScript_ApplyObjectVisualOffset(theNode);
+	CheckScriptedEnemyPlayerContact(theNode);
 }
 
 static bool MakeDataAssetPath(const char* source, char* destination, size_t capacity)
@@ -736,7 +758,7 @@ static void ApplyScriptedCollision(ObjNode* object, const PangeaScriptCustomObje
 			object->TriggerSides = ALL_SOLID_SIDES;
 			break;
 		case PANGEA_SCRIPT_COLLISION_ENEMY:
-			object->CType = CTYPE_ENEMY | CTYPE_HURTENEMY | CTYPE_HURTME;
+			object->CType = CTYPE_ENEMY | CTYPE_HURTENEMY | CTYPE_HURTME | CTYPE_AUTOTARGETWEAPON;
 			object->Health = 1.0f;
 			object->HurtCallback = HurtScriptedEnemy;
 			for (int i = 0; i < NUM_WEAPON_TYPES; i++)
@@ -764,13 +786,13 @@ void OttoScript_OnCustomTrigger(ObjNode* triggerNode, ObjNode* whoNode, Byte sid
 	}
 }
 
-void OttoScript_OnAnimationEvent(ObjNode* node, int eventValue)
+void OttoScript_OnAnimationEvent(ObjNode* node, const PangeaScriptAnimationMarker* markers, int count)
 {
 	if (node && node->ScriptDefinitionID[0] && node->ScriptObjectID > 0)
 	{
 		PangeaScriptObjectHandle handle = { node->ScriptObjectID, node->ScriptObjectGeneration };
-		if (PangeaScript_ObjectExists(handle))
-			(void) PangeaScript_CallObjectEventWithValue(handle, &gCurrentFrameContext, "animationEvent", eventValue);
+		for (int i = 0; i < count && PangeaScript_ObjectExists(handle); i++)
+			(void) PangeaScript_CallAnimationMarker(handle, &gCurrentFrameContext, &markers[i]);
 	}
 }
 
@@ -1082,6 +1104,11 @@ static bool OttoObjectSetCollisionEnabled(void* nativeObject, bool enabled)
 {
 	ObjNode* node = (ObjNode*) nativeObject;
 	if (!node || node->CType == INVALID_NODE_FLAG) return false;
+	if ((node->CType & CTYPE_ENEMY) && node->HurtCallback == HurtScriptedEnemy)
+	{
+		if (enabled) node->CType |= CTYPE_AUTOTARGETWEAPON;
+		else node->CType &= ~CTYPE_AUTOTARGETWEAPON;
+	}
 	if (node->ScriptActiveStateInitialized && !node->ScriptActive)
 	{
 		if (enabled) node->ScriptSuspendedStatusBits &= ~STATUS_BIT_NOCOLLISION;
@@ -1146,6 +1173,11 @@ static bool OttoObjectSetDamage(void* nativeObject, float damage)
 	ObjNode* node = nativeObject;
 	if (!node || node->CType == INVALID_NODE_FLAG || !isfinite(damage) || damage < 0.0f) return false;
 	node->Damage = damage;
+	if ((node->CType & CTYPE_ENEMY) && node->HurtCallback == HurtScriptedEnemy)
+	{
+		if (damage > 0.0f) node->CType |= CTYPE_HURTME;
+		else node->CType &= ~CTYPE_HURTME;
+	}
 	return true;
 }
 
@@ -2373,13 +2405,14 @@ Boolean OttoScript_OnDamage(ObjNode* source, float damage, int cause, float* out
 }
 
 static Boolean OttoScript_OnWeaponHitDetailed(ObjNode* weapon, ObjNode* target, float damage,
-	float* outDamage, Boolean* outDestroyTarget, bool* outHasDamage)
+	float* outDamage, Boolean* outDestroyTarget, bool* outHasDamage, bool* outScriptApplied)
 {
 	PangeaScriptWeaponHitContext context;
 	PangeaScriptWeaponHitResult result = {0};
 	PangeaScriptStatus status;
 	gOttoLastWeaponHitScoreDelta = INT_MIN;
 	if (outHasDamage) *outHasDamage = false;
+	if (outScriptApplied) *outScriptApplied = false;
 	if (!outDamage || !outDestroyTarget)
 		return true;
 	*outDamage = damage;
@@ -2426,19 +2459,25 @@ static Boolean OttoScript_OnWeaponHitDetailed(ObjNode* weapon, ObjNode* target, 
 		gScore = (uint32_t)score;
 	}
 	*outDamage = result.damage;
-	*outDestroyTarget = result.destroyTarget;
+	*outDestroyTarget = result.outcome == PANGEA_SCRIPT_HIT_DESTROY_TARGET;
 	if (outHasDamage) *outHasDamage = result.hasDamage;
+	if (outScriptApplied) *outScriptApplied = result.outcome == PANGEA_SCRIPT_HIT_SCRIPT_DAMAGE;
 	if (target && target->ScriptDefinitionID[0] && target->HurtCallback == HurtScriptedEnemy && (target->CType & CTYPE_ENEMY) &&
 		PangeaScript_ObjectIsScriptControlled((PangeaScriptObjectHandle){target->ScriptObjectID, target->ScriptObjectGeneration}) &&
-		(!result.hasApplyDamage || result.applyDamage) && !result.destroyTarget)
+		result.outcome == PANGEA_SCRIPT_HIT_NATIVE_DAMAGE)
 		(void) HurtScriptedEnemy(target, result.damage);
-	return result.hasApplyDamage ? result.applyDamage : true;
+	return result.outcome == PANGEA_SCRIPT_HIT_NATIVE_DAMAGE;
 }
 
 Boolean OttoScript_OnWeaponHit(ObjNode* weapon, ObjNode* target, float damage,
 	float* outDamage, Boolean* outDestroyTarget)
 {
-	return OttoScript_OnWeaponHitDetailed(weapon, target, damage, outDamage, outDestroyTarget, NULL);
+	return OttoScript_OnWeaponHitDetailed(weapon, target, damage, outDamage, outDestroyTarget, NULL, NULL);
+}
+
+Boolean OttoScript_OnProjectileHit(ObjNode* weapon, ObjNode* target, float* damage, Boolean* destroyTarget, bool* scriptApplied)
+{
+	return OttoScript_OnWeaponHitDetailed(weapon, target, *damage, damage, destroyTarget, NULL, scriptApplied);
 }
 
 Boolean OttoScript_AllowMeleeDamage(ObjNode* target, int weaponType, float damage)
@@ -2448,7 +2487,7 @@ Boolean OttoScript_AllowMeleeDamage(ObjNode* target, int weaponType, float damag
 	bool hasDamage = false;
 	weapon.Kind = weaponType;
 	weapon.Damage = damage;
-	Boolean applyDamage = OttoScript_OnWeaponHitDetailed(&weapon, target, damage, &damage, &destroyTarget, &hasDamage);
+	Boolean applyDamage = OttoScript_OnWeaponHitDetailed(&weapon, target, damage, &damage, &destroyTarget, &hasDamage, NULL);
 	if (target->CType == INVALID_NODE_FLAG) return false;
 	if (destroyTarget)
 	{

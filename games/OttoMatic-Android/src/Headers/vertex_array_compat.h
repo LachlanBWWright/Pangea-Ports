@@ -62,6 +62,7 @@ void CompatGL_SetDynamicCacheHint(Boolean dynamic);
 void CompatGL_DrawElements(GLenum mode, GLsizei count, GLenum type, const void* indices);
 void CompatGL_DrawArrays(GLenum mode, GLint first, GLsizei count);
 void CompatGL_InvalidateCachePtr(const void *ptr);
+void CompatGL_MarkSkinnedMeshDirty(const void *positions, const void *normals);
 
 // Macro redirects
 #define glEnableClientState CompatGL_EnableClientState
@@ -85,6 +86,12 @@ static inline void CompatGL_SetVertexCount(int n)
 static inline void CompatGL_InvalidateCachePtr(const void *ptr)
 {
 #pragma unused(ptr)
+}
+
+static inline void CompatGL_MarkSkinnedMeshDirty(const void *positions, const void *normals)
+{
+    (void)positions;
+    (void)normals;
 }
 
 static inline void CompatGL_SetDynamicCacheHint(Boolean dynamic)

@@ -4483,6 +4483,12 @@ PangeaScriptStatus PangeaScriptBackend_CallObjectFrameHook(PangeaScriptBackend* 
 		lua_pushinteger(backend->lua, context->eventValue);
 		lua_setfield(backend->lua, -2, "eventValue");
 	}
+	if (context->animationMarker)
+	{
+		lua_pushinteger(backend->lua, context->animationMarker->clip); lua_setfield(backend->lua, -2, "animationIndex");
+		lua_pushinteger(backend->lua, context->animationMarker->type); lua_setfield(backend->lua, -2, "animationEventType");
+		lua_pushinteger(backend->lua, context->animationMarker->tick); lua_setfield(backend->lua, -2, "animationTick");
+	}
 	if (context->hasOther)
 		push_handle(backend->lua, context->other);
 	else

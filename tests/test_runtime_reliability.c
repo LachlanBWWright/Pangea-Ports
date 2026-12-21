@@ -200,7 +200,16 @@ static void test_public_first_load_is_staged(const PangeaScriptGameInfo* game)
 	PangeaScriptWeaponHitContext hit = {.damage = 5};
 	PangeaScriptWeaponHitResult result = {.hasDamage = true, .damage = 99};
 	assert(PangeaScript_CallWeaponHitHook(&hit, &result) == PANGEA_SCRIPT_OK);
-	assert(!result.hasDamage && result.damage == 5);
+	assert(!result.hasDamage && result.damage == 5 && result.outcome == PANGEA_SCRIPT_HIT_NATIVE_DAMAGE);
+	const char* hitScript = "return {onWeaponHit=function(ctx) return {applyDamage=false, destroyTarget=ctx.damage==5} end}";
+	file = fopen(path, "w");
+	assert(file && fputs(hitScript, file) >= 0 && fclose(file) == 0);
+	assert(PangeaScript_Reload() == PANGEA_SCRIPT_OK);
+	assert(PangeaScript_CallWeaponHitHook(&hit, &result) == PANGEA_SCRIPT_OK);
+	assert(result.destroyTarget && result.outcome == PANGEA_SCRIPT_HIT_DESTROY_TARGET);
+	hit.damage = 4;
+	assert(PangeaScript_CallWeaponHitHook(&hit, &result) == PANGEA_SCRIPT_OK);
+	assert(!result.destroyTarget && result.outcome == PANGEA_SCRIPT_HIT_CANCELLED);
 	assert(remove(path) == 0);
 	PangeaScript_Shutdown();
 	assert(!PangeaScript_GetStatusConfigLoaded() && !PangeaScript_GetStatusBundleLoaded());

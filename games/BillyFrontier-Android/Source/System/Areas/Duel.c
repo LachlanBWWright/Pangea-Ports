@@ -997,7 +997,7 @@ int			anim;
 			Boolean destroyTarget = false;
 			float damage = 1.0f;
 			Boolean applyDamage = BillyScript_OnWeaponHit(theNode, enemy, damage, &damage, &destroyTarget);
-			if (!enemy || enemy->CType == INVALID_NODE_FLAG || !applyDamage || damage <= 0.0f)
+			if (!enemy || enemy->CType == INVALID_NODE_FLAG)
 			{
 				DeleteObject(theNode);
 				return;
@@ -1005,6 +1005,11 @@ int			anim;
 			if (destroyTarget)
 			{
 				DeleteEnemy(enemy);
+				DeleteObject(theNode);
+				return;
+			}
+			if (!applyDamage || damage <= 0.0f)
+			{
 				DeleteObject(theNode);
 				return;
 			}

@@ -37,7 +37,7 @@ void BillyScript_ApplyObjectScripting(ObjNode* obj);
 void BillyScript_RunObjectFrame(ObjNode* obj);
 bool BillyScript_ObjectStillAlive(const ObjNode* obj, PangeaScriptObjectHandle handle);
 Boolean BillyScript_CanRunNativeBehavior(const ObjNode* obj);
-void BillyScript_OnAnimationEvent(ObjNode* obj, int eventValue);
+void BillyScript_OnAnimationEvent(ObjNode* obj, const PangeaScriptAnimationMarker* markers, int count);
 void BillyScript_OnObjectDeleted(ObjNode* obj);
 Boolean BillyScript_TryReplaceTerrainItem(TerrainItemEntryType* itemPtr, int itemIndex, int nativeType, float x, float z);
 int BillyScript_ProbeTerrainReplacementJS(int itemIndex, int nativeType, float x, float z);

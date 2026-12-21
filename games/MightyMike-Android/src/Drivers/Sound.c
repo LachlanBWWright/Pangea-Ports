@@ -167,6 +167,7 @@ static int PlayScriptSound(int effect, const PangeaPresentationOptions* options)
 }
 
 #define SCRIPT_AUDIO_PLAY_CUSTOM(effect, options) PlayScriptSound(effect, options)
+#define SCRIPT_CUSTOM_SOUND_GAIN (gVolume / 256.0f)
 #define SCRIPT_AUDIO_EFFECT_LOADED(effect) ScriptEffectLoaded(effect)
 #define SCRIPT_CHANNEL_EFFECT(channel) gSndLastEffectInChannel[channel]
 #define SCRIPT_STOP_CHANNEL(channel) StopAChannel(channel)
@@ -345,6 +346,7 @@ OSErr 		myErr;
 
 void StopAllSound(void)
 {
+	ScriptPresentation_StopCustomSounds();
 short		i;
 
 	for (i=0; i < gMaxChannels; i++)
@@ -710,6 +712,7 @@ SCStatus	theStatus;
 
 void PauseAllChannels(Boolean pause)
 {
+	ScriptPresentation_PauseCustomSounds(pause);
 	SndCommand cmd = { .cmd = pause ? pommePausePlaybackCmd : pommeResumePlaybackCmd };
 
 	for (int c = 1; c < gMaxChannels; c++)

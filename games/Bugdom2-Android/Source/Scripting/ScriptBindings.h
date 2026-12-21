@@ -53,7 +53,7 @@ void Bugdom2Script_CacheFrameContext(const PangeaScriptFrameContext* ctx);
 void Bugdom2Script_ApplyObjectScripting(ObjNode* obj);
 void Bugdom2Script_RunObjectFrame(ObjNode* obj);
 Boolean Bugdom2Script_ShouldRunNativeMovement(ObjNode* obj);
-void Bugdom2Script_OnAnimationEvent(ObjNode* obj, int eventValue);
+void Bugdom2Script_OnAnimationEvent(ObjNode* obj, const PangeaScriptAnimationMarker* markers, int count);
 Boolean Bugdom2Script_OnDamage(ObjNode* source, float damage, int cause, float* outDamage);
 Boolean Bugdom2Script_OnPickupCollected(ObjNode* pickup, ObjNode* player, int pickupType, float amount, const char* pickupId);
 Boolean Bugdom2Script_OnMouseRescued(ObjNode* mouse, ObjNode* player, Boolean drowning);

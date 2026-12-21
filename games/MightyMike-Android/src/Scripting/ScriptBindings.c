@@ -1043,8 +1043,8 @@ Boolean MikeScript_OnWeaponHit(ObjNode* weapon, ObjNode* target, float damage, f
 		gScore = (long)score;
 	}
 	*outDamage = result.damage;
-	*outDestroyTarget = result.destroyTarget;
-	return result.hasApplyDamage ? result.applyDamage : true;
+	*outDestroyTarget = result.outcome == PANGEA_SCRIPT_HIT_DESTROY_TARGET;
+	return result.outcome == PANGEA_SCRIPT_HIT_NATIVE_DAMAGE;
 }
 
 void MikeScript_OnDamageApplied(float damage)
@@ -1127,10 +1127,10 @@ void MikeScript_RunObjectFrame(ObjNode* obj)
 	}
 	if (obj->AnimConst == 0xffff && !obj->ScriptAnimationCompletionSent)
 	{
+		obj->ScriptAnimationCompletionSent = true;
 		if (PangeaScript_ObjectExists(handle))
 			(void)PangeaScript_CallObjectEvent(handle, &gScriptFrameContext, "animationComplete");
 		if (!PangeaScript_ObjectExists(handle)) return;
-		obj->ScriptAnimationCompletionSent = true;
 	}
 	if (result.hasPositionOffset)
 	{

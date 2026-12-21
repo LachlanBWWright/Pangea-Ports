@@ -128,7 +128,8 @@ PangeaPresentationStatus PangeaPresentation_Objective(const char* id, const char
 PangeaPresentationStatus PangeaPresentation_Play(const char* id, const PangeaPresentationOptions* options, PangeaPresentationHandle* handle)
 {
 	if (!handle || !valid_options(options) || !valid_text(id,PANGEA_PRESENTATION_ID)) return PANGEA_PRESENTATION_BAD_ARGUMENT;
-	if (!gNative.play || options->loop || (options->positional && !gNative.positionalAudio)) return PANGEA_PRESENTATION_UNSUPPORTED;
+	if (!gNative.play || (options->loop && (!gNative.customAudio || strncmp(id,"custom.",7)))
+		|| (options->positional && !gNative.positionalAudio)) return PANGEA_PRESENTATION_UNSUPPORTED;
 	Resource* resource = allocate(VOICE, options, handle);
 	if (!resource) return PANGEA_PRESENTATION_CAPACITY;
 	PangeaPresentationStatus status = gNative.play(id,options,&resource->voice);

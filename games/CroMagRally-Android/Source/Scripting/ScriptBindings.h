@@ -39,7 +39,7 @@ void CroMagScript_UnregisterObject(ObjNode* obj);
 void CroMagScript_CacheFrameContext(const PangeaScriptFrameContext* ctx);
 void CroMagScript_ApplyObjectScripting(ObjNode* obj);
 void CroMagScript_RunObjectFrame(ObjNode* obj);
-void CroMagScript_OnAnimationEvent(ObjNode* obj, int eventValue);
+void CroMagScript_OnAnimationEvent(ObjNode* obj, const PangeaScriptAnimationMarker* markers, int count);
 void CroMagScript_OnObjectDeleted(ObjNode* obj);
 Boolean CroMagScript_TryReplaceTerrainItem(TerrainItemEntryType* itemPtr, int itemIndex, int nativeType, float x, float z);
 int CroMagScript_ProbeTerrainReplacementJS(int itemIndex, int nativeType, float x, float z);

@@ -159,12 +159,6 @@ int16_t offset;
 				Boolean applyDamage = MikeScript_OnWeaponHit(weapon, target, hitDamage, &hitDamage, &destroyTarget);
 				if (target->CType == INVALID_NODE_FLAG || target->ScriptDeleteRequested)
 					return true;
-				if (!applyDamage)
-				{
-					if (weapon->CType != INVALID_NODE_FLAG)
-						WeaponHitEnemy(weapon);
-					continue;
-				}
 				if (weapon->CType != INVALID_NODE_FLAG)
 					WeaponHitEnemy(weapon);
 				if (destroyTarget)
@@ -172,6 +166,7 @@ int16_t offset;
 					KillEnemy(gThisNodePtr);
 					return(true);
 				}
+				if (!applyDamage) continue;
 				if (hitDamage < 0.0f)
 					hitDamage = 0.0f;
 				if (hitDamage > 32767.0f)

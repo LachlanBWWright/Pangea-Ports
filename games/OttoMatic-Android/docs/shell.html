@@ -434,6 +434,29 @@
       document.body.classList.add('embedded-shell');
     }
 
+    var gameCanvas = document.getElementById('canvas');
+    var originalGetContext = gameCanvas.getContext;
+    var hardwareWebGLRequired = 'Hardware-accelerated WebGL is required to run this game.';
+    gameCanvas.getContext = function (kind, options) {
+      if (!/^(webgl2?|experimental-webgl)$/.test(kind)) {
+        return originalGetContext.call(this, kind, options);
+      }
+      var gl = originalGetContext.call(this, kind, Object.assign({}, options, {
+        failIfMajorPerformanceCaveat: true
+      }));
+      if (gl) {
+        var debug = gl.getExtension('WEBGL_debug_renderer_info');
+        var renderer = gl.getParameter(debug ? debug.UNMASKED_RENDERER_WEBGL : gl.RENDERER);
+        if (!/swiftshader|llvmpipe|softpipe|software rasterizer|microsoft basic render/i.test(renderer)) return gl;
+      }
+      window.setTimeout(function () {
+        if (Module.ctx) return;
+        document.getElementById('loading-card').style.display = '';
+        document.getElementById('status-text').textContent = hardwareWebGLRequired;
+      }, 0);
+      return null;
+    };
+
     function syncCanvasSize() {
       if (typeof Module === 'undefined' || !Module.canvas) return;
       if (document.fullscreenElement || document.webkitFullscreenElement) return;
@@ -471,7 +494,7 @@
     }
 
     var Module = Object.assign(window.Module || {}, {
-      canvas: document.getElementById('canvas'),
+      canvas: gameCanvas,
       noInitialRun: false,
 
       // Request the high-performance (discrete/dedicated) GPU where available.

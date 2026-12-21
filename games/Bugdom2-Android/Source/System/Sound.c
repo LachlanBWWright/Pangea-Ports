@@ -295,6 +295,8 @@ static const AutoRumbleDef kAutoRumbleTable[NUM_EFFECTS] =
 #ifdef PANGEA_ENABLE_SCRIPTING
 #define SCRIPT_AUDIO_POSITIONAL
 #define SCRIPT_AUDIO_POINT OGLPoint3D
+#define SCRIPT_CUSTOM_SOUND_GAIN gGlobalVolume
+#define SCRIPT_CUSTOM_SOUND_SPATIAL(where, gain, left, right) Calc3DEffectVolume(SCRIPT_CUSTOM_SOUND_REFERENCE,where,gain,left,right)
 #define SCRIPT_CHANNEL_EFFECT(channel) gChannelInfo[channel].effectNum
 #define SCRIPT_STOP_CHANNEL(channel) StopAChannel(&(channel))
 #include "pangea_presentation_audio.inc"
@@ -534,6 +536,7 @@ short		c = *channelNum;
 
 void StopAllEffectChannels(void)
 {
+	ScriptPresentation_StopCustomSounds();
 short		i;
 
 	for (i=0; i < gMaxChannels; i++)
@@ -787,7 +790,7 @@ uint32_t	maxLeft,maxRight;
 
 			/* DO VOLUME CALCS */
 
-	refDist = gEffectsTable[effectNum].refDistance;			// get ref dist
+	refDist = effectNum < 0 ? 300.0f : gEffectsTable[effectNum].refDistance;
 
 	dist -= refDist;
 	if (dist <= EPS)
@@ -1121,6 +1124,7 @@ SCStatus	theStatus;
 
 void PauseAllChannels(Boolean pause)
 {
+	ScriptPresentation_PauseCustomSounds(pause);
 	SndCommand cmd = { .cmd = pause ? pommePausePlaybackCmd : pommeResumePlaybackCmd };
 
 	for (int c = 0; c < gMaxChannels; c++)

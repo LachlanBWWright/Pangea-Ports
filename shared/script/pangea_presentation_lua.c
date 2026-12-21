@@ -240,7 +240,8 @@ void PangeaPresentation_PushCapabilities(lua_State* lua)
 	lua_pushboolean(lua,native->attachedEffects); lua_setfield(lua,-2,"attachedEffects");
 	lua_pushinteger(lua,native->players>0 ? native->players : 1); lua_setfield(lua,-2,"players");
 	lua_pushboolean(lua,false); lua_setfield(lua,-2,"modalDialogue");
-	lua_pushboolean(lua,false); lua_setfield(lua,-2,"loopingAudio");
+	lua_pushboolean(lua,native->customAudio); lua_setfield(lua,-2,"customAudio");
+	lua_pushboolean(lua,native->customAudio); lua_setfield(lua,-2,"loopingAudio");
 	lua_createtable(lua,native->soundCount,0);
 	for (int i=0; i<native->soundCount; i++) { lua_pushstring(lua,native->sounds[i]); lua_rawseti(lua,-2,i+1); }
 	lua_setfield(lua,-2,"sounds");

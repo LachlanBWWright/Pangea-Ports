@@ -36,11 +36,7 @@ ImmediateModeBuffer gImmediateModeBuffer;
 static GLfloat* gUploadBuffer = NULL;
 static int gUploadBufferCapacity = 0; // capacity in floats
 
-// Persistent scratch geometry for immediate mode emulation.
-// Reused across draws; only grows, never shrinks, to avoid per-draw-call
-// glGenBuffers / glDeleteBuffers which stall the GPU pipeline.
-static ModernGLGeometry* gImmScratch = NULL;
-static int gImmScratchCapacity = 0;
+static GLuint gImmediateVBO = 0;
 
 /****************************/
 /*    SHADER SOURCE         */
@@ -341,12 +337,14 @@ void ModernGL_Shutdown(void)
         free(gImmediateModeBuffer.texCoords);
     }
 
-    if (gImmScratch)
+    if (gImmediateVBO)
     {
-        ModernGL_FreeGeometry(gImmScratch);
-        gImmScratch = NULL;
-        gImmScratchCapacity = 0;
+        glDeleteBuffers(1, &gImmediateVBO);
+        gImmediateVBO = 0;
     }
+    free(gUploadBuffer);
+    gUploadBuffer = NULL;
+    gUploadBufferCapacity = 0;
 }
 
 Boolean ModernGL_LoadShaders(void)
@@ -538,27 +536,27 @@ ModernGLGeometry* ModernGL_CreateGeometry(int numVertices, int numIndices, Boole
     return geom;
 }
 
-void ModernGL_UploadGeometry(ModernGLGeometry* geom)
+static GLfloat* GetUploadBuffer(int totalFloats)
 {
-    // Pack all vertex data into a single interleaved VBO with this layout:
-    // positions (3 floats) + normals (3) + colors (4) + texCoords0 (2) + texCoords1 (2)
-    // Total: 14 floats per vertex
-
-    int floatsPerVertex = 14;
-    int totalFloats = geom->numVertices * floatsPerVertex;
-
-    // Reuse a persistent staging buffer to avoid per-upload malloc/free churn.
     if (totalFloats > gUploadBufferCapacity)
     {
         free(gUploadBuffer);
         gUploadBuffer = (GLfloat*)malloc(totalFloats * sizeof(GLfloat));
         gUploadBufferCapacity = totalFloats;
     }
-    GLfloat* interleavedData = gUploadBuffer;
+    return gUploadBuffer;
+}
+
+enum { FLOATS_PER_VERTEX = 14 };
+
+void ModernGL_UploadGeometry(ModernGLGeometry* geom)
+{
+    const int totalFloats = geom->numVertices * FLOATS_PER_VERTEX;
+    GLfloat* interleavedData = GetUploadBuffer(totalFloats);
 
     for (int i = 0; i < geom->numVertices; i++)
     {
-        int offset = i * floatsPerVertex;
+        int offset = i * FLOATS_PER_VERTEX;
         // Position
         interleavedData[offset + 0] = geom->positions[i * 3 + 0];
         interleavedData[offset + 1] = geom->positions[i * 3 + 1];
@@ -596,14 +594,8 @@ void ModernGL_UploadGeometry(ModernGLGeometry* geom)
     geom->needsUpload = false;
 }
 
-void ModernGL_DrawGeometry(ModernGLGeometry* geom, GLenum mode)
+static void SetInterleavedVertexAttributes(void)
 {
-    if (geom->needsUpload)
-        ModernGL_UploadGeometry(geom);
-
-    // Bind VBO
-    glBindBuffer(GL_ARRAY_BUFFER, geom->vbo);
-
     glEnableVertexAttribArray(ATTRIB_LOCATION_POSITION);
     glEnableVertexAttribArray(ATTRIB_LOCATION_NORMAL);
     glEnableVertexAttribArray(ATTRIB_LOCATION_COLOR);
@@ -611,12 +603,21 @@ void ModernGL_DrawGeometry(ModernGLGeometry* geom, GLenum mode)
     glEnableVertexAttribArray(ATTRIB_LOCATION_TEXCOORD1);
 
     // Set up vertex attribute pointers (interleaved format: 14 floats per vertex)
-    int stride = 14 * sizeof(GLfloat);
+    const GLsizei stride = FLOATS_PER_VERTEX * sizeof(GLfloat);
     glVertexAttribPointer(ATTRIB_LOCATION_POSITION, 3, GL_FLOAT, GL_FALSE, stride, (void*)0);
     glVertexAttribPointer(ATTRIB_LOCATION_NORMAL, 3, GL_FLOAT, GL_FALSE, stride, (void*)(3 * sizeof(GLfloat)));
     glVertexAttribPointer(ATTRIB_LOCATION_COLOR, 4, GL_FLOAT, GL_FALSE, stride, (void*)(6 * sizeof(GLfloat)));
     glVertexAttribPointer(ATTRIB_LOCATION_TEXCOORD0, 2, GL_FLOAT, GL_FALSE, stride, (void*)(10 * sizeof(GLfloat)));
     glVertexAttribPointer(ATTRIB_LOCATION_TEXCOORD1, 2, GL_FLOAT, GL_FALSE, stride, (void*)(12 * sizeof(GLfloat)));
+}
+
+void ModernGL_DrawGeometry(ModernGLGeometry* geom, GLenum mode)
+{
+    if (geom->needsUpload)
+        ModernGL_UploadGeometry(geom);
+
+    glBindBuffer(GL_ARRAY_BUFFER, geom->vbo);
+    SetInterleavedVertexAttributes();
 
     // Draw
     if (geom->numIndices > 0)
@@ -758,22 +759,6 @@ void ModernGL_SetMultiTexture(int mode, int combine)
     gModernGLState.dirtyFlags |= MODERNGL_DIRTY_TEXTURES;
 }
 
-// Helper: ensure the persistent immediate-mode scratch geometry can hold
-// at least 'needed' vertices. Only reallocates when the current capacity
-// is exceeded, so the common case is a simple pointer return.
-static ModernGLGeometry* EnsureImmScratch(int needed)
-{
-    if (!gImmScratch || needed > gImmScratchCapacity)
-    {
-        if (gImmScratch) ModernGL_FreeGeometry(gImmScratch);
-        gImmScratch = ModernGL_CreateGeometry(needed, 0, true);
-        gImmScratchCapacity = needed;
-    }
-    gImmScratch->numVertices = needed;
-    gImmScratch->needsUpload = true;
-    return gImmScratch;
-}
-
 // Immediate mode emulation
 void ModernGL_BeginImmediateMode(GLenum mode)
 {
@@ -797,97 +782,39 @@ void ModernGL_EndImmediateMode(void)
     extern void CompatGL_UpdateShaderState(void);
     CompatGL_UpdateShaderState();
 
-    GLenum drawMode = gImmediateModeBuffer.mode;
-    int numVertices = gImmediateModeBuffer.vertexCount;
+    const ImmediateModeBuffer* vertices = &gImmediateModeBuffer;
+    const Boolean quads = vertices->mode == GL_QUADS;
+    const int numVertices = quads ? (vertices->vertexCount / 4) * 6 : vertices->vertexCount;
+    if (numVertices == 0)
+        return;
 
-    // Convert GL_QUADS to GL_TRIANGLES (WebGL doesn't support quads)
-    if (gImmediateModeBuffer.mode == GL_QUADS)
+    // WebGL supports line loops directly. Quads keep the legacy triangulation order.
+    static const int quadCorners[] = {0, 1, 2, 0, 2, 3};
+    const int totalFloats = numVertices * FLOATS_PER_VERTEX;
+    GLfloat* packed = GetUploadBuffer(totalFloats);
+    for (int i = 0; i < numVertices; i++, packed += FLOATS_PER_VERTEX)
     {
-        // Each quad (4 vertices) becomes 2 triangles (6 vertices)
-        int numQuads = gImmediateModeBuffer.vertexCount / 4;
-        numVertices = numQuads * 6;
-        drawMode = GL_TRIANGLES;
-
-        ModernGLGeometry* geom = EnsureImmScratch(numVertices);
-
-        // Convert quads to triangles: 0,1,2,3 -> 0,1,2, 0,2,3
-        for (int q = 0; q < numQuads; q++)
-        {
-            int srcIdx = q * 4;
-            int dstIdx = q * 6;
-
-            // First triangle: 0,1,2
-            for (int v = 0; v < 3; v++)
-            {
-                int src = srcIdx + v;
-                int dst = dstIdx + v;
-                memcpy(&geom->positions[dst * 3], &gImmediateModeBuffer.positions[src * 3], 3 * sizeof(GLfloat));
-                memcpy(&geom->normals[dst * 3], &gImmediateModeBuffer.normals[src * 3], 3 * sizeof(GLfloat));
-                memcpy(&geom->colors[dst * 4], &gImmediateModeBuffer.colors[src * 4], 4 * sizeof(GLfloat));
-                memcpy(&geom->texCoords0[dst * 2], &gImmediateModeBuffer.texCoords[src * 2], 2 * sizeof(GLfloat));
-                memcpy(&geom->texCoords1[dst * 2], &gImmediateModeBuffer.texCoords[src * 2], 2 * sizeof(GLfloat));
-            }
-
-            // Second triangle: 0,2,3
-            int indices[3] = {0, 2, 3};
-            for (int v = 0; v < 3; v++)
-            {
-                int src = srcIdx + indices[v];
-                int dst = dstIdx + 3 + v;
-                memcpy(&geom->positions[dst * 3], &gImmediateModeBuffer.positions[src * 3], 3 * sizeof(GLfloat));
-                memcpy(&geom->normals[dst * 3], &gImmediateModeBuffer.normals[src * 3], 3 * sizeof(GLfloat));
-                memcpy(&geom->colors[dst * 4], &gImmediateModeBuffer.colors[src * 4], 4 * sizeof(GLfloat));
-                memcpy(&geom->texCoords0[dst * 2], &gImmediateModeBuffer.texCoords[src * 2], 2 * sizeof(GLfloat));
-                memcpy(&geom->texCoords1[dst * 2], &gImmediateModeBuffer.texCoords[src * 2], 2 * sizeof(GLfloat));
-            }
-        }
-
-        ModernGL_DrawGeometry(geom, drawMode);
+        const int src = quads ? (i / 6) * 4 + quadCorners[i % 6] : i;
+        memcpy(packed, &vertices->positions[src * 3], 3 * sizeof(GLfloat));
+        memcpy(packed + 3, &vertices->normals[src * 3], 3 * sizeof(GLfloat));
+        memcpy(packed + 6, &vertices->colors[src * 4], 4 * sizeof(GLfloat));
+        memcpy(packed + 10, &vertices->texCoords[src * 2], 2 * sizeof(GLfloat));
+        memcpy(packed + 12, packed + 10, 2 * sizeof(GLfloat));
     }
-    // Convert GL_LINE_LOOP to GL_LINE_STRIP (add first vertex at end)
-    else if (gImmediateModeBuffer.mode == GL_LINE_LOOP)
-    {
-        numVertices = gImmediateModeBuffer.vertexCount + 1;
-        drawMode = GL_LINE_STRIP;
 
-        ModernGLGeometry* geom = EnsureImmScratch(numVertices);
-
-        // Copy all vertices
-        memcpy(geom->positions, gImmediateModeBuffer.positions, gImmediateModeBuffer.vertexCount * 3 * sizeof(GLfloat));
-        memcpy(geom->normals, gImmediateModeBuffer.normals, gImmediateModeBuffer.vertexCount * 3 * sizeof(GLfloat));
-        memcpy(geom->colors, gImmediateModeBuffer.colors, gImmediateModeBuffer.vertexCount * 4 * sizeof(GLfloat));
-        memcpy(geom->texCoords0, gImmediateModeBuffer.texCoords, gImmediateModeBuffer.vertexCount * 2 * sizeof(GLfloat));
-        memcpy(geom->texCoords1, gImmediateModeBuffer.texCoords, gImmediateModeBuffer.vertexCount * 2 * sizeof(GLfloat));
-
-        // Add first vertex at end to close the loop
-        int lastIdx = gImmediateModeBuffer.vertexCount;
-        memcpy(&geom->positions[lastIdx * 3], &gImmediateModeBuffer.positions[0], 3 * sizeof(GLfloat));
-        memcpy(&geom->normals[lastIdx * 3], &gImmediateModeBuffer.normals[0], 3 * sizeof(GLfloat));
-        memcpy(&geom->colors[lastIdx * 4], &gImmediateModeBuffer.colors[0], 4 * sizeof(GLfloat));
-        memcpy(&geom->texCoords0[lastIdx * 2], &gImmediateModeBuffer.texCoords[0], 2 * sizeof(GLfloat));
-        memcpy(&geom->texCoords1[lastIdx * 2], &gImmediateModeBuffer.texCoords[0], 2 * sizeof(GLfloat));
-
-        ModernGL_DrawGeometry(geom, drawMode);
-    }
-    // Other modes (GL_TRIANGLES, GL_LINES, GL_LINE_STRIP, etc.) work as-is
-    else
-    {
-        ModernGLGeometry* geom = EnsureImmScratch(numVertices);
-
-        memcpy(geom->positions, gImmediateModeBuffer.positions, numVertices * 3 * sizeof(GLfloat));
-        memcpy(geom->normals, gImmediateModeBuffer.normals, numVertices * 3 * sizeof(GLfloat));
-        memcpy(geom->colors, gImmediateModeBuffer.colors, numVertices * 4 * sizeof(GLfloat));
-        memcpy(geom->texCoords0, gImmediateModeBuffer.texCoords, numVertices * 2 * sizeof(GLfloat));
-        memcpy(geom->texCoords1, gImmediateModeBuffer.texCoords, numVertices * 2 * sizeof(GLfloat));
-
-        ModernGL_DrawGeometry(geom, drawMode);
-    }
+    if (!gImmediateVBO)
+        glGenBuffers(1, &gImmediateVBO);
+    glBindBuffer(GL_ARRAY_BUFFER, gImmediateVBO);
+    glBufferData(GL_ARRAY_BUFFER, totalFloats * sizeof(GLfloat), gUploadBuffer, GL_DYNAMIC_DRAW);
+    SetInterleavedVertexAttributes();
+    glDrawArrays(quads ? GL_TRIANGLES : vertices->mode, 0, numVertices);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
 
     // Profiling counters
     gDrawCallsThisFrame++;
     gVerticesThisFrame += numVertices;
     gBufferUploadsThisFrame++;
-    gBufferUploadBytesThisFrame += numVertices * (3 + 3 + 4 + 2 + 2) * (int)sizeof(GLfloat);
+    gBufferUploadBytesThisFrame += totalFloats * (int)sizeof(GLfloat);
 }
 
 void ModernGL_ImmediateColor(float r, float g, float b, float a)

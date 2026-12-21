@@ -1034,13 +1034,13 @@ void CroMagScript_OnCustomTrigger(ObjNode* trigger, ObjNode* who, Byte sideBits)
 	(void)PangeaScript_CallObjectTriggerWithOtherAndPlayer(handle, &gScriptFrameContext, sideBits, true, other, playerNum);
 }
 
-void CroMagScript_OnAnimationEvent(ObjNode* obj, int eventValue)
+void CroMagScript_OnAnimationEvent(ObjNode* obj, const PangeaScriptAnimationMarker* markers, int count)
 {
 	if (obj && obj->ScriptDefinitionID[0] && obj->ScriptObjectID)
 	{
 		PangeaScriptObjectHandle handle = {obj->ScriptObjectID, (uint32_t)obj->ScriptObjectGeneration};
-		if (PangeaScript_ObjectExists(handle))
-			(void)PangeaScript_CallObjectEventWithValue(handle, &gScriptFrameContext, "animationEvent", eventValue);
+		for (int i = 0; i < count && PangeaScript_ObjectExists(handle); i++)
+			(void) PangeaScript_CallAnimationMarker(handle, &gScriptFrameContext, &markers[i]);
 	}
 }
 

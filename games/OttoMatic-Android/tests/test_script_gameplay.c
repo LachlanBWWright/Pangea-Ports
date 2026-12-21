@@ -42,6 +42,18 @@ static int registeredContacts;
 static char registeredObjectType[96];
 static char registeredDefinitionId[96];
 static PangeaScriptWeaponHitResult weaponHitResult;
+static ObjNode* completionTarget;
+static int completions;
+
+PangeaScriptStatus PangeaScript_CallObjectEvent(PangeaScriptObjectHandle handle,
+	const PangeaScriptFrameContext* frame, const char* event)
+{
+	(void) frame;
+	assert(completionTarget && handle.id == completionTarget->ScriptObjectID);
+	assert(strcmp(event, "animationComplete") == 0 && completionTarget->ScriptAnimationCompletionSent);
+	assert(OttoObjectSetAnimation(completionTarget, ++completions, 1.0f, 0));
+	return PANGEA_SCRIPT_OK;
+}
 static int destroyEvents;
 static bool heldNeeds[NUM_CONTROL_NEEDS];
 static bool pressedNeeds[NUM_CONTROL_NEEDS];
@@ -206,6 +218,17 @@ int main(void)
 	SkeletonObjDataType animationState = {.skeletonDefinition = &animationDefinition};
 	ObjNode animatedObject = {.Skeleton = &animationState};
 	assert(OttoObjectSetAnimation(&animatedObject, 2, 1.0f, 0.25f));
+	animatedObject.ScriptObjectID = 1;
+	animatedObject.ScriptObjectGeneration = 1;
+	completionTarget = &animatedObject;
+	for (int i = 0; i < 2; i++)
+	{
+		animatedObject.Skeleton->AnimHasStopped = true;
+		DispatchAnimationComplete(&animatedObject);
+		assert(!animatedObject.ScriptAnimationCompletionSent);
+	}
+	assert(completions == 2);
+	completionTarget = NULL;
 	assert(animationState.AnimSpeed == 1.0f);
 	assert(!OttoObjectSetAnimation(&animatedObject, 3, 2.0f, 0.0f));
 	assert(!OttoObjectSetAnimation(&animatedObject, -1, 2.0f, 0.25f));
@@ -470,7 +493,8 @@ int main(void)
 	assert(customSkeleton.HurtCallback && customSkeleton.HitByWeaponHandler[WEAPON_TYPE_STUNPULSE]);
 	float damage;
 	Boolean destroyTarget;
-	weaponHitResult = (PangeaScriptWeaponHitResult){.hasApplyDamage = true, .applyDamage = false, .damage = 0.5f};
+	weaponHitResult = (PangeaScriptWeaponHitResult){.hasApplyDamage = true, .applyDamage = false, .damage = 0.5f,
+		.outcome = PANGEA_SCRIPT_HIT_CANCELLED};
 	assert(!OttoScript_OnWeaponHit(NULL, &customSkeleton, 0.5f, &damage, &destroyTarget));
 	assert(customSkeleton.Health == 1.0f);
 	assert(!OttoScript_AllowMeleeDamage(&customSkeleton, WEAPON_TYPE_FIST, 0.2f));
@@ -479,6 +503,7 @@ int main(void)
 	assert(!OttoScript_AllowMeleeDamage(&nativeMeleeTarget, WEAPON_TYPE_SUPERNOVA, 1.0f));
 	assert(nativeMeleeTarget.Health == 2.0f);
 	weaponHitResult.applyDamage = true;
+	weaponHitResult.outcome = PANGEA_SCRIPT_HIT_NATIVE_DAMAGE;
 	weaponHitResult.damage = 0.2f;
 	weaponHitResult.hasDamage = false;
 	assert(OttoScript_AllowMeleeDamage(&nativeMeleeTarget, WEAPON_TYPE_FIST, 0.2f));
@@ -505,9 +530,15 @@ int main(void)
 	ObjNode destroyedCustomEnemy = {.CType = CTYPE_ENEMY};
 	int countedDeletesBeforeMelee = nativeEnemyDeletes;
 	weaponHitResult.destroyTarget = true;
+	weaponHitResult.outcome = PANGEA_SCRIPT_HIT_DESTROY_TARGET;
 	assert(!OttoScript_AllowMeleeDamage(&destroyedCustomEnemy, WEAPON_TYPE_SUPERNOVA, 1.0f));
 	assert(nativeEnemyDeletes == countedDeletesBeforeMelee);
 	weaponHitResult.destroyTarget = false;
+	bool scriptApplied = false;
+	weaponHitResult.outcome = PANGEA_SCRIPT_HIT_SCRIPT_DAMAGE;
+	assert(!OttoScript_OnProjectileHit(NULL, &customSkeleton, &damage, &destroyTarget, &scriptApplied));
+	assert(scriptApplied && !destroyTarget && customSkeleton.Health == 1.0f);
+	weaponHitResult.outcome = PANGEA_SCRIPT_HIT_NATIVE_DAMAGE;
 	assert(OttoScript_OnWeaponHit(NULL, &customSkeleton, 0.5f, &damage, &destroyTarget));
 	assert(customSkeleton.Health == 0.5f && !customSkeleton.ScriptDeleteRequested);
 	assert(!HurtScriptedEnemy(&customSkeleton, NAN) && customSkeleton.Health == 0.5f);

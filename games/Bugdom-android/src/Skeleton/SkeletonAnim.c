@@ -121,6 +121,10 @@ SkeletonDefType	*skeletonDef;
 void UpdateSkeletonAnimation(ObjNode *theNode)
 {
 Byte	eventType,animDirection,eventValue,loopCount;
+#ifdef PANGEA_ENABLE_SCRIPTING
+	PangeaScriptAnimationMarker markers[2 * MAX_ANIM_EVENTS];
+	int markerCount = 0;
+#endif
 short	animNum,animEventIndex;
 float	currentTime,eventTime,loopbackTime;
 SkeletonObjDataType	*skeleton;
@@ -192,7 +196,8 @@ float	fps;
 		eventType = skeletonDef->AnimEventsList[animNum][animEventIndex].type;
 		eventValue = skeletonDef->AnimEventsList[animNum][animEventIndex].value;
 	#ifdef PANGEA_ENABLE_SCRIPTING
-		BugdomScript_OnAnimationEvent(theNode, eventValue);
+		if (markerCount < 2 * MAX_ANIM_EVENTS)
+			markers[markerCount++] = (PangeaScriptAnimationMarker){animNum, eventType, eventTime, eventValue};
 	#endif
 		
 		switch(eventType)
@@ -292,6 +297,10 @@ float	fps;
 			/* UPDATE ALL OF THE TRANSFORMS & SUCH */
 update_transforms:			
 	GetModelCurrentPosition(skeleton);			
+#ifdef PANGEA_ENABLE_SCRIPTING
+	if (markerCount > 0)
+		BugdomScript_OnAnimationEvent(theNode, markers, markerCount);
+#endif
 
 }
 

@@ -1013,7 +1013,8 @@ static Boolean OttoScript_ApplyWeaponHit(ObjNode *weapon, ObjNode *target)
 	Boolean destroyTarget = false;
 	Boolean applyDamage = true;
 #ifdef PANGEA_ENABLE_SCRIPTING
-	applyDamage = OttoScript_OnWeaponHit(weapon, target, damage, &damage, &destroyTarget);
+	bool scriptApplied;
+	applyDamage = OttoScript_OnProjectileHit(weapon, target, &damage, &destroyTarget, &scriptApplied);
 	if (target->CType == INVALID_NODE_FLAG || weapon->CType == INVALID_NODE_FLAG)
 		return true;
 	if (destroyTarget)
@@ -1021,6 +1022,8 @@ static Boolean OttoScript_ApplyWeaponHit(ObjNode *weapon, ObjNode *target)
 		OttoScript_DeleteObject(target);
 		return true;
 	}
+	if (scriptApplied)
+		return true;
 #endif
 	if (!applyDamage)
 		return false;

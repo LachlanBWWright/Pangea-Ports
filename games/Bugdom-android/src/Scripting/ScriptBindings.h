@@ -64,7 +64,7 @@ PangeaScriptStatus BugdomScript_Complete(int player, bool success);
 void BugdomScript_CaptureGameplayInput(void);
 void BugdomScript_ResetGameplayInput(void);
 void BugdomScript_OnCustomTrigger(ObjNode* triggerNode, ObjNode* whoNode, Byte sideBits);
-void BugdomScript_OnAnimationEvent(ObjNode* obj, int eventValue);
+void BugdomScript_OnAnimationEvent(ObjNode* obj, const PangeaScriptAnimationMarker* markers, int count);
 void BugdomScript_OnObjectDeleted(ObjNode* obj);
 void BugdomScript_ReleaseRide(void);
 void BugdomScript_ClearRelationships(ObjNode* object);

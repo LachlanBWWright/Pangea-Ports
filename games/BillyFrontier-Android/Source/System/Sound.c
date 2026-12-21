@@ -124,6 +124,8 @@ static const EffectType	gEffectsTable[NUM_EFFECTS] =
 #ifdef PANGEA_ENABLE_SCRIPTING
 #define SCRIPT_AUDIO_POSITIONAL
 #define SCRIPT_AUDIO_POINT OGLPoint3D
+#define SCRIPT_CUSTOM_SOUND_GAIN gEffectsVolume
+#define SCRIPT_CUSTOM_SOUND_SPATIAL(where, gain, left, right) Calc3DEffectVolume(SCRIPT_CUSTOM_SOUND_REFERENCE,where,gain,left,right)
 #define SCRIPT_CHANNEL_EFFECT(channel) gChannelInfo[channel].effectNum
 #define SCRIPT_STOP_CHANNEL(channel) StopAChannel(&(channel))
 #include "pangea_presentation_audio.inc"
@@ -317,6 +319,7 @@ short		c = *channelNum;
 
 void StopAllEffectChannels(void)
 {
+	ScriptPresentation_StopCustomSounds();
 	for (short i = 0; i < gMaxChannels; i++)
 	{
 		short c = i;
@@ -615,7 +618,8 @@ uint32_t	maxLeft,maxRight;
 	dist 	= OGLPoint3D_Distance(where, &gEarCoords);		// calc dist to sound
 		
 
-	volumeFactor = (300.0f / dist) * gEffectsTable[effectNum].refVol;
+	float referenceVolume = effectNum < 0 ? 1.0f : gEffectsTable[effectNum].refVol;
+	volumeFactor = (300.0f / dist) * referenceVolume;
 	if (volumeFactor > 1.0f)
 		volumeFactor = 1.0f;
 
@@ -888,6 +892,7 @@ int		c;
 
 void PauseAllChannels(Boolean pause)
 {
+	ScriptPresentation_PauseCustomSounds(pause);
 	SndCommand cmd = { .cmd = pause ? pommePausePlaybackCmd : pommeResumePlaybackCmd };
 
 	for (int c = 0; c < gMaxChannels; c++)

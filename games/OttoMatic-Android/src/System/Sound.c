@@ -456,6 +456,8 @@ static const AutoRumbleDef kAutoRumbleTable[] =
 #ifdef PANGEA_ENABLE_SCRIPTING
 #define SCRIPT_AUDIO_POSITIONAL
 #define SCRIPT_AUDIO_POINT OGLPoint3D
+#define SCRIPT_CUSTOM_SOUND_GAIN gGlobalVolume
+#define SCRIPT_CUSTOM_SOUND_SPATIAL(where, gain, left, right) Calc3DEffectVolume(SCRIPT_CUSTOM_SOUND_REFERENCE,where,gain,left,right)
 #define SCRIPT_AUDIO_EFFECT_LOADED(effect) ((effect)>=0 && (effect)<NUM_EFFECTS && gLoadedEffects[effect].sndHandle)
 #define SCRIPT_CHANNEL_EFFECT(channel) gChannelInfo[channel].effectNum
 #define SCRIPT_STOP_CHANNEL(channel) StopAChannel(&(channel))
@@ -694,6 +696,7 @@ short		c = *channelNum;
 
 void StopAllEffectChannels(void)
 {
+	ScriptPresentation_StopCustomSounds();
 short		i;
 
 	for (i=0; i < gMaxChannels; i++)
@@ -1006,7 +1009,11 @@ uint32_t	maxLeft,maxRight;
 
 			/* DO VOLUME CALCS */
 
-	refDist = kEffectsTable[effectNum].refDistance;			// get ref dist
+#ifdef PANGEA_ENABLE_SCRIPTING
+	refDist = effectNum == SCRIPT_CUSTOM_SOUND_REFERENCE ? 300.0f : kEffectsTable[effectNum].refDistance;
+#else
+	refDist = kEffectsTable[effectNum].refDistance;
+#endif
 
 	dist -= refDist;
 	if (dist <= EPS)
@@ -1269,7 +1276,6 @@ uint32_t			lv2,rv2;
 	return(theChan);										// return channel #
 }
 
-
 #pragma mark -
 
 #if 0
@@ -1304,6 +1310,7 @@ int		c;
 
 void PauseAllChannels(Boolean pause)
 {
+	ScriptPresentation_PauseCustomSounds(pause);
 	SndCommand cmd = { .cmd = pause ? pommePausePlaybackCmd : pommeResumePlaybackCmd };
 
 	for (int c = 0; c < gMaxChannels; c++)

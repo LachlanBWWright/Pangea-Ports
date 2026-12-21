@@ -779,8 +779,8 @@ Boolean NanosaurScript_OnWeaponHit(ObjNode* weapon, ObjNode* target, float damag
 		gScore = (uint32_t)score;
 	}
 	*outDamage = result.damage;
-	*outDestroyTarget = result.destroyTarget;
-	return result.hasApplyDamage ? result.applyDamage : true;
+	*outDestroyTarget = result.outcome == PANGEA_SCRIPT_HIT_DESTROY_TARGET;
+	return result.outcome == PANGEA_SCRIPT_HIT_NATIVE_DAMAGE;
 }
 
 void NanosaurScript_OnPlayerSpawn(ObjNode* playerObj)
@@ -937,8 +937,10 @@ void NanosaurScript_RunObjectFrame(ObjNode* obj)
 	{
 		PangeaScriptObjectHandle handle = {(int)obj->ScriptObjectID, obj->ScriptObjectGeneration};
 		if (PangeaScript_ObjectExists(handle))
+		{
+			obj->ScriptAnimationCompletionSent = true;
 			(void) PangeaScript_CallObjectEvent(handle, &gScriptFrameContext, "animationComplete");
-		obj->ScriptAnimationCompletionSent = true;
+		}
 	}
 }
 
@@ -1067,13 +1069,13 @@ void NanosaurScript_OnCustomTrigger(ObjNode* triggerNode, ObjNode* whoNode, Byte
 	(void) PangeaScript_CallObjectTriggerWithOther(handle, &gScriptFrameContext, sideBits, true, other);
 }
 
-void NanosaurScript_OnAnimationEvent(ObjNode* obj, int eventValue)
+void NanosaurScript_OnAnimationEvent(ObjNode* obj, const PangeaScriptAnimationMarker* markers, int count)
 {
 	if (obj && obj->ScriptDefinitionID[0] && obj->ScriptObjectID > 0)
 	{
 		PangeaScriptObjectHandle handle = {obj->ScriptObjectID, obj->ScriptObjectGeneration};
-		if (PangeaScript_ObjectExists(handle))
-			(void) PangeaScript_CallObjectEventWithValue(handle, &gScriptFrameContext, "animationEvent", eventValue);
+		for (int i = 0; i < count && PangeaScript_ObjectExists(handle); i++)
+			(void) PangeaScript_CallAnimationMarker(handle, &gScriptFrameContext, &markers[i]);
 	}
 }
 

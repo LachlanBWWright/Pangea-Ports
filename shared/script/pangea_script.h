@@ -732,6 +732,14 @@ typedef struct PangeaScriptObjectSource
 	float placement;
 } PangeaScriptObjectSource;
 
+typedef struct PangeaScriptAnimationMarker
+{
+	int clip;
+	int type;
+	int tick;
+	int value;
+} PangeaScriptAnimationMarker;
+
 typedef struct PangeaScriptObjectFrameContext
 {
 	int levelNum;
@@ -747,6 +755,7 @@ typedef struct PangeaScriptObjectFrameContext
 	const char* event;
 	bool hasEventValue;
 	int eventValue;
+	const PangeaScriptAnimationMarker* animationMarker;
 	PangeaScriptObjectHandle other;
 	bool hasOther;
 	unsigned int sideBits;
@@ -831,6 +840,14 @@ typedef struct PangeaScriptWeaponHitContext
 	PangeaScriptVector3 position;
 } PangeaScriptWeaponHitContext;
 
+typedef enum PangeaScriptWeaponHitOutcome
+{
+	PANGEA_SCRIPT_HIT_NATIVE_DAMAGE,
+	PANGEA_SCRIPT_HIT_CANCELLED,
+	PANGEA_SCRIPT_HIT_SCRIPT_DAMAGE,
+	PANGEA_SCRIPT_HIT_DESTROY_TARGET,
+} PangeaScriptWeaponHitOutcome;
+
 typedef struct PangeaScriptWeaponHitResult
 {
 	bool handled;
@@ -840,6 +857,7 @@ typedef struct PangeaScriptWeaponHitResult
 	bool hasDamage;
 	float damage;
 	int scoreDelta;
+	PangeaScriptWeaponHitOutcome outcome;
 } PangeaScriptWeaponHitResult;
 
 typedef struct PangeaScriptDamageContext
@@ -1023,6 +1041,7 @@ PangeaScriptStatus PangeaScript_CallMapItemHook(PangeaScriptMapItemContext* cont
 PangeaScriptStatus PangeaScript_CallObjectFrame(PangeaScriptObjectHandle handle, const PangeaScriptFrameContext* frameContext, PangeaScriptObjectFrameResult* outResult);
 PangeaScriptStatus PangeaScript_CallObjectEvent(PangeaScriptObjectHandle handle, const PangeaScriptFrameContext* frameContext, const char* event);
 PangeaScriptStatus PangeaScript_CallObjectEventWithValue(PangeaScriptObjectHandle handle, const PangeaScriptFrameContext* frameContext, const char* event, int eventValue);
+PangeaScriptStatus PangeaScript_CallAnimationMarker(PangeaScriptObjectHandle handle, const PangeaScriptFrameContext* frameContext, const PangeaScriptAnimationMarker* marker);
 PangeaScriptStatus PangeaScript_ApplyObjectLifecycle(PangeaScriptObjectHandle handle, const PangeaScriptFrameContext* frameContext, PangeaScriptObjectLifecycle lifecycle);
 PangeaScriptStatus PangeaScript_ApplyObjectLifecycleToAll(const PangeaScriptFrameContext* frameContext, PangeaScriptObjectLifecycle lifecycle);
 bool PangeaScript_CallObjectTrigger(PangeaScriptObjectHandle handle, const PangeaScriptFrameContext* frameContext, unsigned int sideBits, bool defaultSolid);

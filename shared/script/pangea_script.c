@@ -218,7 +218,7 @@ typedef struct PangeaScriptTriggerContact
 static PangeaScriptTriggerContact gTriggerContacts[PANGEA_SCRIPT_MAX_TRIGGER_CONTACTS];
 
 static bool copy_string(char* dest, size_t destSize, const char* source);
-static PangeaScriptStatus call_object_event(PangeaScriptObjectHandle handle, const PangeaScriptFrameContext* frameContext, const char* event, bool hasEventValue, int eventValue, PangeaScriptObjectHandle other, bool hasOther, unsigned int sideBits, PangeaScriptObjectFrameResult* outResult);
+static PangeaScriptStatus call_object_event(PangeaScriptObjectHandle handle, const PangeaScriptFrameContext* frameContext, const char* event, bool hasEventValue, int eventValue, PangeaScriptObjectHandle other, bool hasOther, unsigned int sideBits, const PangeaScriptAnimationMarker* marker, PangeaScriptObjectFrameResult* outResult);
 
 static uint32_t fingerprint_bytes(uint32_t hash, const unsigned char* bytes, size_t size)
 {
@@ -1935,7 +1935,7 @@ PangeaScriptStatus PangeaScript_CallMapItemHook(PangeaScriptMapItemContext* cont
 	return status;
 }
 
-static PangeaScriptStatus call_object_event(PangeaScriptObjectHandle handle, const PangeaScriptFrameContext* frameContext, const char* event, bool hasEventValue, int eventValue, PangeaScriptObjectHandle other, bool hasOther, unsigned int sideBits, PangeaScriptObjectFrameResult* outResult)
+static PangeaScriptStatus call_object_event(PangeaScriptObjectHandle handle, const PangeaScriptFrameContext* frameContext, const char* event, bool hasEventValue, int eventValue, PangeaScriptObjectHandle other, bool hasOther, unsigned int sideBits, const PangeaScriptAnimationMarker* marker, PangeaScriptObjectFrameResult* outResult)
 {
 	if (!frameContext || !outResult || !is_supported_object_event(event))
 	{
@@ -2005,6 +2005,7 @@ static PangeaScriptStatus call_object_event(PangeaScriptObjectHandle handle, con
 		.event = event,
 		.hasEventValue = hasEventValue,
 		.eventValue = eventValue,
+		.animationMarker = marker,
 		.other = other,
 		.hasOther = hasOther,
 		.sideBits = sideBits,
@@ -2041,7 +2042,7 @@ static PangeaScriptStatus call_object_event(PangeaScriptObjectHandle handle, con
 
 PangeaScriptStatus PangeaScript_CallObjectFrame(PangeaScriptObjectHandle handle, const PangeaScriptFrameContext* frameContext, PangeaScriptObjectFrameResult* outResult)
 {
-	PangeaScriptStatus status = call_object_event(handle, frameContext, "update", false, 0, (PangeaScriptObjectHandle){0}, false, 0, outResult);
+	PangeaScriptStatus status = call_object_event(handle, frameContext, "update", false, 0, (PangeaScriptObjectHandle){0}, false, 0, NULL, outResult);
 	RegisteredObject* object = resolve_registered_object(handle);
 	if (status == PANGEA_SCRIPT_OK && object && object->ops == &kScriptedOps)
 		ScriptedAdvance((ScriptedObjectState*)object->nativeObject, frameContext ? frameContext->deltaSeconds : 0.0f);
@@ -2056,7 +2057,7 @@ PangeaScriptStatus PangeaScript_CallObjectEvent(PangeaScriptObjectHandle handle,
 		set_error(PANGEA_SCRIPT_BAD_ARGUMENT, "Object event name is required");
 		return PANGEA_SCRIPT_BAD_ARGUMENT;
 	}
-	return call_object_event(handle, frameContext, event, false, 0, (PangeaScriptObjectHandle){0}, false, 0, &ignoredResult);
+	return call_object_event(handle, frameContext, event, false, 0, (PangeaScriptObjectHandle){0}, false, 0, NULL, &ignoredResult);
 }
 
 PangeaScriptStatus PangeaScript_CallObjectEventWithValue(PangeaScriptObjectHandle handle, const PangeaScriptFrameContext* frameContext, const char* event, int eventValue)
@@ -2067,7 +2068,15 @@ PangeaScriptStatus PangeaScript_CallObjectEventWithValue(PangeaScriptObjectHandl
 		set_error(PANGEA_SCRIPT_BAD_ARGUMENT, "Object event name is required");
 		return PANGEA_SCRIPT_BAD_ARGUMENT;
 	}
-	return call_object_event(handle, frameContext, event, true, eventValue, (PangeaScriptObjectHandle){0}, false, 0, &ignoredResult);
+	return call_object_event(handle, frameContext, event, true, eventValue, (PangeaScriptObjectHandle){0}, false, 0, NULL, &ignoredResult);
+}
+
+PangeaScriptStatus PangeaScript_CallAnimationMarker(PangeaScriptObjectHandle handle, const PangeaScriptFrameContext* frameContext, const PangeaScriptAnimationMarker* marker)
+{
+	if (!marker) return PANGEA_SCRIPT_BAD_ARGUMENT;
+	PangeaScriptObjectFrameResult ignoredResult;
+	return call_object_event(handle, frameContext, "animationEvent", true, marker->value,
+		(PangeaScriptObjectHandle){0}, false, 0, marker, &ignoredResult);
 }
 
 static const char* lifecycle_event_name(PangeaScriptObjectLifecycle lifecycle)
@@ -2328,6 +2337,7 @@ PangeaScriptStatus PangeaScript_CallWeaponHitHook(const PangeaScriptWeaponHitCon
 	{
 		outResult->hasApplyDamage=true;
 		outResult->applyDamage=false;
+		outResult->outcome=PANGEA_SCRIPT_HIT_CANCELLED;
 		return PANGEA_SCRIPT_OK;
 	}
 	char error[PANGEA_SCRIPT_ERROR_CAPACITY] = {0};
@@ -2463,7 +2473,7 @@ void PangeaScript_ExpireTriggerContacts(const PangeaScriptFrameContext* frameCon
 		PangeaScriptObjectHandle other = otherExists ? contact->other : (PangeaScriptObjectHandle){0};
 		unsigned int sideBits = contact->sideBits;
 		contact->active = false;
-		(void) call_object_event(self, frameContext, "triggerExit", false, 0, other, other.id > 0, sideBits, &ignoredResult);
+		(void) call_object_event(self, frameContext, "triggerExit", false, 0, other, other.id > 0, sideBits, NULL, &ignoredResult);
 	}
 }
 
@@ -2553,6 +2563,7 @@ static bool call_object_trigger(PangeaScriptObjectHandle handle, const PangeaScr
 		other,
 		other.id > 0 && resolve_registered_object(other),
 		sideBits,
+		NULL,
 		&objectResult);
 	if (!resolve_object(handle))
 		return status == PANGEA_SCRIPT_OK && result.hasSolid ? result.solid : defaultSolid;

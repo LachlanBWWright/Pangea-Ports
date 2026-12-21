@@ -1,4 +1,5 @@
 #include "pangea_presentation_game.h"
+#include "pangea_presentation_custom_audio.inc"
 
 #ifndef NORMAL_CHANNEL_RATE
 #define NORMAL_CHANNEL_RATE 0x10000

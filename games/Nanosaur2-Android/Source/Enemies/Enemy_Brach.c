@@ -469,13 +469,14 @@ static Boolean BrachHitByWeaponCallback(ObjNode *bullet, ObjNode *enemy, OGLPoin
 	float hitDamage = bullet->Damage;
 #ifdef PANGEA_ENABLE_SCRIPTING
 	Boolean destroyTarget = false;
-	if (!Nanosaur2Script_OnWeaponHit(bullet, enemy, hitDamage, &hitDamage, &destroyTarget))
-		return(true);
+	Boolean applyDamage = Nanosaur2Script_OnWeaponHit(bullet, enemy, hitDamage, &hitDamage, &destroyTarget);
+	if (enemy->CType == INVALID_NODE_FLAG) return true;
 	if (destroyTarget)
 	{
 		KillBrach(enemy);
 		return(true);
 	}
+	if (!applyDamage) return true;
 #endif
 	enemy->Health -= hitDamage;
 	if (enemy->Health <= 0.0f)

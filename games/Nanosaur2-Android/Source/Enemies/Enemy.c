@@ -259,13 +259,14 @@ uint32_t	wasInWater;
 				float hitDamage = hitObj->Damage;
 				Boolean destroyTarget = false;
 #ifdef PANGEA_ENABLE_SCRIPTING
-				if (!Nanosaur2Script_OnWeaponHit(hitObj, theEnemy, hitDamage, &hitDamage, &destroyTarget))
-					continue;
+				Boolean applyDamage = Nanosaur2Script_OnWeaponHit(hitObj, theEnemy, hitDamage, &hitDamage, &destroyTarget);
+				if (theEnemy->CType == INVALID_NODE_FLAG) return true;
 				if (destroyTarget)
 				{
 					DeleteEnemy(theEnemy);
 					return(true);
 				}
+				if (!applyDamage) continue;
 #endif
 				if (theEnemy->HurtCallback != nil)							// if has a hurt callback
 					if (theEnemy->HurtCallback(theEnemy, hitDamage))	// handle hit (returns true if was deleted)

@@ -163,14 +163,24 @@ PangeaScriptStatus PangeaScript_ApplyCombatDamage(PangeaScriptObjectHandle targe
 
 static void apply_scripted_hit(const PangeaScriptWeaponHitContext* context, PangeaScriptWeaponHitResult* result)
 {
+	if (result->destroyTarget)
+	{
+		result->outcome = PANGEA_SCRIPT_HIT_DESTROY_TARGET;
+		return;
+	}
+	if (result->hasApplyDamage && !result->applyDamage)
+	{
+		result->outcome = PANGEA_SCRIPT_HIT_CANCELLED;
+		return;
+	}
 	const PangeaScriptCustomObjectDefinition* definition=PangeaScript_GetObjectDefinition(context->target);
 	if (!definition || definition->collisionPreset!=PANGEA_SCRIPT_COLLISION_ENEMY) return;
-	bool apply=!result->hasApplyDamage || result->applyDamage;
 	result->hasApplyDamage=true;
 	result->applyDamage=false;
-	if (!apply) return;
+	result->outcome = PANGEA_SCRIPT_HIT_CANCELLED;
 	float applied=0;
 	if (PangeaScript_ApplyCombatDamage(context->target,result->damage,&applied)!=PANGEA_SCRIPT_OK || applied<=0) return;
+	result->outcome = PANGEA_SCRIPT_HIT_SCRIPT_DAMAGE;
 	PangeaScriptDamageContext damage={.levelNum=context->levelNum,.playerNum=context->playerNum,
 		.source=context->weapon,.target=context->target,.damage=applied,.position=context->position,.attackKind=context->attackKind};
 	(void)PangeaScript_CallDamageAppliedHook(&damage);

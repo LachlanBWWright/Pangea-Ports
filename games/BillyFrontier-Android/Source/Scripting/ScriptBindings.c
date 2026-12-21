@@ -885,8 +885,8 @@ Boolean BillyScript_OnWeaponHit(ObjNode* weapon, ObjNode* target, float damage, 
 	else
 		gScore = (uint32_t) score;
 	*outDamage = result.damage;
-	*outDestroyTarget = result.destroyTarget;
-	return result.hasApplyDamage ? result.applyDamage : true;
+	*outDestroyTarget = result.outcome == PANGEA_SCRIPT_HIT_DESTROY_TARGET;
+	return result.outcome == PANGEA_SCRIPT_HIT_NATIVE_DAMAGE;
 }
 
 Boolean BillyScript_DispatchBulletHit(ObjNode* weapon, ObjNode* target, const OGLPoint3D* impact)
@@ -1149,13 +1149,13 @@ static Boolean ScriptedTriggerCallback(ObjNode* trigger, ObjNode* who, Byte side
 	return true;
 }
 
-void BillyScript_OnAnimationEvent(ObjNode* obj, int eventValue)
+void BillyScript_OnAnimationEvent(ObjNode* obj, const PangeaScriptAnimationMarker* markers, int count)
 {
 	if (obj && obj->ScriptDefinitionID[0] && obj->ScriptObjectID)
 	{
 		PangeaScriptObjectHandle handle = {(int)obj->ScriptObjectID, obj->ScriptObjectGeneration};
-		if (PangeaScript_ObjectExists(handle))
-			(void)PangeaScript_CallObjectEventWithValue(handle, &gScriptFrameContext, "animationEvent", eventValue);
+		for (int i = 0; i < count && PangeaScript_ObjectExists(handle); i++)
+			(void) PangeaScript_CallAnimationMarker(handle, &gScriptFrameContext, &markers[i]);
 	}
 }
 

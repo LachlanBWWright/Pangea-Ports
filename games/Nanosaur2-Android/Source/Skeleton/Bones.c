@@ -324,7 +324,6 @@ static void UpdateSkinnedGeometry_Recurse(short joint, short skelType)
 {
 long						numChildren,numPoints,p,i,numRefs,r,triMeshNum,p2,c,numNormals,n;
 OGLMatrix4x4				oldM;
-OGLVector3D					*normalAttribs;
 BoneDefinitionType			*bonePtr;
 float						minX,maxX,maxY,minY,maxZ,minZ;
 register float				m00,m01,m02,m10,m11,m12,m20,m21,m22,m30,m31,m32;
@@ -408,25 +407,6 @@ const DecomposedPointType	*decomposedPointList;
 	pointIndexList = &bonePtr->pointList[0];									// get ptr to list of point indecies
 	decomposedPointList = &currentSkeleton->decomposedPointList[0];				// get ptr to actual points
 
-	for (p = 0; p < numPoints; p++)
-	{
-		const DecomposedPointType *decomposedPt;
-
-		i = pointIndexList[p];													// get index to point in gDecomposedPointList
-		decomposedPt = &decomposedPointList[i];
-
-		numRefs = decomposedPt->numRefs;										// get # times this point is referenced
-		for (r = 0; r < numRefs; r++)
-		{
-			triMeshNum 	= decomposedPt->whichTriMesh[r];						// get triMesh # that uses this point
-			p2 			= decomposedPt->whichPoint[r];							// get point # in the triMesh
-			n 			= decomposedPt->whichNormal[r];							// get index into gDecomposedNormalsList
-
-			normalAttribs = localTriMeshes[triMeshNum].normals;					// point to normals list
-			normalAttribs[p2] = gTransformedNormals[n];							// copy transformed normal into triMesh
-		}
-	}
-
 			/************************/
 			/* TRANSFORM THE POINTS */
 			/************************/
@@ -440,7 +420,7 @@ const DecomposedPointType	*decomposedPointList;
 		float	x,y,z;
 		const DecomposedPointType *decomposedPt;
 
-		i = bonePtr->pointList[p];													// get index to point in gDecomposedPointList
+		i = pointIndexList[p];
 
 		decomposedPt = &decomposedPointList[i];
 
@@ -504,6 +484,8 @@ const DecomposedPointType	*decomposedPointList;
 			triMeshNum = decomposedPt->whichTriMesh[r];
 			p2 = decomposedPt->whichPoint[r];
 
+			n = decomposedPt->whichNormal[r];
+			localTriMeshes[triMeshNum].normals[p2] = gTransformedNormals[n];
 			localTriMeshes[triMeshNum].points[p2].x = newX;
 			localTriMeshes[triMeshNum].points[p2].y = newY;
 			localTriMeshes[triMeshNum].points[p2].z = newZ;

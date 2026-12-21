@@ -280,8 +280,9 @@ SkeletonObjDataType	*currentSkelObjData;
 
 	for (int i = 0; i < gCurrentSkeleton->numDecomposedTriMeshes; i++)
 	{
-		CompatGL_InvalidateCachePtr(gLocalTriMeshesOfSkelType[skelType][i].points);
-		CompatGL_InvalidateCachePtr(gLocalTriMeshesOfSkelType[skelType][i].normals);
+		CompatGL_MarkSkinnedMeshDirty(
+			gLocalTriMeshesOfSkelType[skelType][i].points,
+			gLocalTriMeshesOfSkelType[skelType][i].normals);
 	}
 
 

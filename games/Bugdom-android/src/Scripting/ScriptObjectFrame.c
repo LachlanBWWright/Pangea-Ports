@@ -34,9 +34,8 @@ void BugdomScript_RunObjectFrame(ObjNode* object)
 	if ((!object->ScriptActiveStateInitialized || object->ScriptActive)
 		&& object->Skeleton && object->Skeleton->AnimHasStopped && !object->ScriptAnimationCompletionSent)
 	{
+		object->ScriptAnimationCompletionSent = true;
 		(void) PangeaScript_CallObjectEvent(handle, BugdomScript_GetFrameContext(), "animationComplete");
-		if (PangeaScript_ObjectExists(handle))
-			object->ScriptAnimationCompletionSent = true;
 	}
 }
 

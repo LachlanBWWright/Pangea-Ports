@@ -32,13 +32,10 @@
 VertexArrayState gVertexArrayState;
 static int gCurrentClientTexture = 0; // 0 or 1 for GL_TEXTURE0 or GL_TEXTURE1
 
-// ── Persistent GPU buffers for DrawArrays (not cached) ──────────────────
-// Used by CompatGL_DrawArrays for immediate-mode-style dynamic geometry.
-static GLuint sAttrVBO[5] = {0};  // pos, norm, color, tc0, tc1
-static GLuint sIndexIBO = 0;
-
 // ── Draw cache for CompatGL_DrawElements ────────────────────────────────
-#define DRAW_CACHE_SIZE 128
+#define DRAW_CACHE_WAYS 8
+#define DRAW_CACHE_SETS 32
+#define DRAW_CACHE_SIZE (2 * DRAW_CACHE_SETS * DRAW_CACHE_WAYS)
 
 typedef struct {
     const void *pos_ptr;
@@ -57,6 +54,7 @@ typedef struct {
     uint64_t    signature;
     Boolean     dynamic;
     uint8_t     valid;
+    uint8_t     dirty_skin_attributes;
     GLuint      vbo[5];
     GLuint      ibo;
     uint64_t    lru_tick;
@@ -65,6 +63,20 @@ typedef struct {
 static DrawCacheEntry sDC[DRAW_CACHE_SIZE];
 static uint64_t sDCTick = 0;
 static int sForceCacheMiss = -1;
+
+static int DrawCacheSet(const void* positions, const void* indices, uint64_t signature)
+{
+    uint64_t key = (uint64_t)(uintptr_t)positions
+        ^ ((uint64_t)(uintptr_t)indices << 17) ^ signature;
+    key ^= key >> 30;
+    key *= UINT64_C(0xbf58476d1ce4e5b9);
+    key ^= key >> 27;
+    key *= UINT64_C(0x94d049bb133111eb);
+    key ^= key >> 31;
+    int set = (int)(key % DRAW_CACHE_SETS);
+    // Streaming array draws must not evict persistent indexed meshes.
+    return (set + (indices ? 0 : DRAW_CACHE_SETS)) * DRAW_CACHE_WAYS;
+}
 
 // Bitmask tracking which vertex attribute arrays are currently enabled
 // on the GL side.  We only toggle when the set changes between draws.
@@ -300,6 +312,19 @@ void CompatGL_InvalidateCachePtr(const void *ptr)
     }
 }
 
+void CompatGL_MarkSkinnedMeshDirty(const void *positions, const void *normals)
+{
+    for (int i = 0; i < DRAW_CACHE_SIZE; i++)
+    {
+        DrawCacheEntry *entry = &sDC[i];
+        if (!entry->valid || !entry->idx_ptr) continue;
+        if (positions && entry->pos_ptr == positions)
+            entry->dirty_skin_attributes |= 1u << ATTRIB_LOCATION_POSITION;
+        if (normals && entry->norm_ptr == normals)
+            entry->dirty_skin_attributes |= 1u << ATTRIB_LOCATION_NORMAL;
+    }
+}
+
 void CompatGL_DrawElements(GLenum mode, GLsizei count, GLenum type, const void* indices)
 {
     // Sync vertex color state to shader (only mark dirty on change)
@@ -369,11 +394,12 @@ void CompatGL_DrawElements(GLenum mode, GLsizei count, GLenum type, const void* 
     GLenum colorTypeKey = hasColor ? gVertexArrayState.colorType : 0;
 
     Boolean forceCacheMiss = ForceCacheMisses();
+    const int firstSlot = DrawCacheSet(posPtr, indices, 0);
     int cacheIdx = -1;
     gCacheLookupsThisFrame++;
     if (!forceCacheMiss)
     {
-        for (int ci = 0; ci < DRAW_CACHE_SIZE; ci++)
+        for (int ci = firstSlot; ci < firstSlot + DRAW_CACHE_WAYS; ci++)
         {
             DrawCacheEntry *e = &sDC[ci];
             if (e->valid &&
@@ -401,11 +427,25 @@ void CompatGL_DrawElements(GLenum mode, GLsizei count, GLenum type, const void* 
         if (hasPos)
         {
             glBindBuffer(GL_ARRAY_BUFFER, e->vbo[0]);
+            if (e->dirty_skin_attributes & (1u << ATTRIB_LOCATION_POSITION))
+            {
+                const GLsizeiptr bytes = vertexCount * 3 * (GLsizeiptr)sizeof(GLfloat);
+                glBufferData(GL_ARRAY_BUFFER, bytes, posPtr, GL_DYNAMIC_DRAW);
+                uploads++;
+                uploadBytes += bytes;
+            }
             glVertexAttribPointer(ATTRIB_LOCATION_POSITION, 3, GL_FLOAT, GL_FALSE, 0, 0);
         }
         if (hasNorm)
         {
             glBindBuffer(GL_ARRAY_BUFFER, e->vbo[1]);
+            if (e->dirty_skin_attributes & (1u << ATTRIB_LOCATION_NORMAL))
+            {
+                const GLsizeiptr bytes = vertexCount * 3 * (GLsizeiptr)sizeof(GLfloat);
+                glBufferData(GL_ARRAY_BUFFER, bytes, normPtr, GL_DYNAMIC_DRAW);
+                uploads++;
+                uploadBytes += bytes;
+            }
             glVertexAttribPointer(ATTRIB_LOCATION_NORMAL, 3, GL_FLOAT, GL_FALSE, 0, 0);
         }
         if (hasColor)
@@ -427,14 +467,15 @@ void CompatGL_DrawElements(GLenum mode, GLsizei count, GLenum type, const void* 
             glVertexAttribPointer(ATTRIB_LOCATION_TEXCOORD1, 2, GL_FLOAT, GL_FALSE, 0, 0);
         }
 
+        e->dirty_skin_attributes = 0;
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, e->ibo);
     }
     else
     {
         gCacheMissesThisFrame++;
-        int evict = 0;
+        int evict = firstSlot;
         uint64_t oldest = UINT64_MAX;
-        for (int ci = 0; ci < DRAW_CACHE_SIZE; ci++)
+        for (int ci = firstSlot; ci < firstSlot + DRAW_CACHE_WAYS; ci++)
         {
             if (!sDC[ci].valid) { evict = ci; break; }
             if (sDC[ci].lru_tick < oldest) { oldest = sDC[ci].lru_tick; evict = ci; }
@@ -547,6 +588,7 @@ void CompatGL_DrawElements(GLenum mode, GLsizei count, GLenum type, const void* 
         e->attrib_mask = attribMask;
         e->color_type = colorTypeKey;
         e->signature = 0;
+        e->dirty_skin_attributes = 0;
         e->dynamic = sDynamicCacheHint;
         e->lru_tick = ++sDCTick;
         e->valid = 1;
@@ -582,12 +624,6 @@ void CompatGL_DrawArrays(GLenum mode, GLint first, GLsizei count)
     extern void CompatGL_UpdateShaderState(void);
     CompatGL_UpdateShaderState();
 
-    // ── Create persistent VBOs on first use ──────────────────────────
-    if (!sAttrVBO[0])
-    {
-        glGenBuffers(5, sAttrVBO);
-    }
-
     // ── Determine which attributes are provided ──────────────────────
     Boolean hasPos   = gVertexArrayState.vertexArrayEnabled && gVertexArrayState.vertexPointer;
     Boolean hasNorm  = gVertexArrayState.normalArrayEnabled && gVertexArrayState.normalPointer;
@@ -615,10 +651,11 @@ void CompatGL_DrawArrays(GLenum mode, GLint first, GLsizei count)
     int uploadBytes = 0;
     int cacheIdx = -1;
     Boolean forceCacheMiss = ForceCacheMisses();
+    const int firstSlot = DrawCacheSet(posPtr, NULL, signature);
     gCacheLookupsThisFrame++;
     if (!forceCacheMiss)
     {
-        for (int ci = 0; ci < DRAW_CACHE_SIZE; ci++)
+        for (int ci = firstSlot; ci < firstSlot + DRAW_CACHE_WAYS; ci++)
         {
             DrawCacheEntry *e = &sDC[ci];
             if (e->valid &&
@@ -676,9 +713,9 @@ void CompatGL_DrawArrays(GLenum mode, GLint first, GLsizei count)
     else
     {
         gCacheMissesThisFrame++;
-        int evict = 0;
+        int evict = firstSlot;
         uint64_t oldest = UINT64_MAX;
-        for (int ci = 0; ci < DRAW_CACHE_SIZE; ci++)
+        for (int ci = firstSlot; ci < firstSlot + DRAW_CACHE_WAYS; ci++)
         {
             if (!sDC[ci].valid) { evict = ci; break; }
             if (sDC[ci].lru_tick < oldest) { oldest = sDC[ci].lru_tick; evict = ci; }

@@ -160,6 +160,15 @@ static const EffectDef	kEffectsTable[] =
 #ifdef PANGEA_ENABLE_SCRIPTING
 #define SCRIPT_AUDIO_POSITIONAL
 #define SCRIPT_AUDIO_POINT TQ3Point3D
+#define SCRIPT_CUSTOM_SOUND_GAIN gGlobalVolume
+static void CustomSoundSpatial(TQ3Point3D* where, float gain, uint32_t* left, uint32_t* right)
+{
+	u_long nativeLeft, nativeRight;
+	Calc3DEffectVolume(SCRIPT_CUSTOM_SOUND_REFERENCE,where,gain,&nativeLeft,&nativeRight);
+	*left = nativeLeft;
+	*right = nativeRight;
+}
+#define SCRIPT_CUSTOM_SOUND_SPATIAL CustomSoundSpatial
 #define SCRIPT_CHANNEL_EFFECT(channel) gChannelInfo[channel].effectNum
 #define SCRIPT_STOP_CHANNEL(channel) StopAChannel(&(channel))
 #include "pangea_presentation_audio.inc"
@@ -340,6 +349,7 @@ short		c = *channelNum;
 
 void StopAllEffectChannels(void)
 {
+	ScriptPresentation_StopCustomSounds();
 short		i;
 
 	for (i=0; i < gMaxChannels; i++)
@@ -356,6 +366,7 @@ short		i;
 
 void PauseAllChannels(Boolean pause)
 {
+	ScriptPresentation_PauseCustomSounds(pause);
 	SndCommand cmd = { .cmd = pause ? pommePausePlaybackCmd : pommeResumePlaybackCmd };
 
 	for (int c = 0; c < gMaxChannels; c++)
@@ -948,7 +959,7 @@ u_long	maxLeft,maxRight;
 		
 			/* DO VOLUME CALCS */
 			
-	refDist = kEffectsTable[effectNum].refDistance;			// get ref dist
+	refDist = effectNum < 0 ? 300.0f : kEffectsTable[effectNum].refDistance;
 
 	dist -= refDist;
 	if (dist <= EPS)

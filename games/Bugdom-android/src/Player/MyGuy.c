@@ -820,18 +820,17 @@ explode:
 	if (gNumCollisions)
 	{
 		float damage = 1.1f;
+		ObjNode* target = gCollisionList[0].objectPtr;
 #ifdef PANGEA_ENABLE_SCRIPTING
 		Boolean destroyTarget = false;
-		if (BugdomScript_OnWeaponHit(theNode, gCollisionList[0].objectPtr, damage, &damage, &destroyTarget))
+		Boolean applyDamage = BugdomScript_OnWeaponHit(theNode, target, damage, &damage, &destroyTarget);
+		if (target && target->CType != INVALID_NODE_FLAG && destroyTarget)
+			DeleteObject(target);
+		else if (target && target->CType != INVALID_NODE_FLAG && applyDamage)
+			EnemyGotHurt(target, damage);
+#else
+		EnemyGotHurt(target, damage);
 #endif
-		{
-#ifdef PANGEA_ENABLE_SCRIPTING
-			if (destroyTarget)
-				DeleteObject(gCollisionList[0].objectPtr);
-			else
-#endif
-				EnemyGotHurt(gCollisionList[0].objectPtr, damage);		// cause massive damage
-		}
 		goto explode;
 	}
 	

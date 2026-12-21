@@ -98,6 +98,7 @@ short	gAmbientEffect = -1;
 
 #ifdef PANGEA_ENABLE_SCRIPTING
 #define SCRIPT_AUDIO_NANOSAUR
+#define SCRIPT_CUSTOM_SOUND_GAIN 1.0f
 #define SCRIPT_CHANNEL_EFFECT(channel) gChannelInfo[channel].effectNum
 #define SCRIPT_STOP_CHANNEL(channel) StopAChannel(&(channel))
 #include "pangea_presentation_audio.inc"
@@ -265,6 +266,7 @@ short		c = *channelNum;
 
 void StopAllEffectChannels(void)
 {
+	ScriptPresentation_StopCustomSounds();
 short		i;
 
 	for (i=0; i < gMaxChannels; i++)
@@ -564,6 +566,7 @@ OSErr	myErr;
 
 void PauseAllChannels(Boolean pause)
 {
+	ScriptPresentation_PauseCustomSounds(pause);
 	SndCommand cmd = { .cmd = pause ? pommePausePlaybackCmd : pommeResumePlaybackCmd };
 
 	for (int c = 0; c < gMaxChannels; c++)

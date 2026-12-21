@@ -20,7 +20,7 @@ void CroMagScript_OnProjectileImpact(ObjNode* weapon, const OGLPoint3D* point, f
 		PangeaScriptWeaponHitResult result={0};
 		PangeaScriptStatus status=PangeaScript_CallWeaponHitHook(&context,&result);
 		LogScriptStatus("onWeaponHit",status);
-		if (status==PANGEA_SCRIPT_OK && result.destroyTarget && PangeaScript_ObjectExists(handle))
+		if (status==PANGEA_SCRIPT_OK && result.outcome==PANGEA_SCRIPT_HIT_DESTROY_TARGET && PangeaScript_ObjectExists(handle))
 			(void)PangeaScript_DeleteObject(handle);
 		return;
 	}

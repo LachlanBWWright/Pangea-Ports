@@ -189,6 +189,10 @@ long	volume;
 		
 	loopCount = 0;														// we havnt hit a loop-based event yet
 	
+#ifdef PANGEA_ENABLE_SCRIPTING
+	PangeaScriptAnimationMarker markers[2 * MAX_ANIM_EVENTS];
+	int markerCount = 0;
+#endif
 	while((animEventIndex < skeletonDef->NumAnimEvents[animNum]) &&
 			(currentTime >= skeletonDef->AnimEventsList[animNum][animEventIndex].time))	// see if need to process one
 	{
@@ -196,7 +200,8 @@ long	volume;
 		eventType = skeletonDef->AnimEventsList[animNum][animEventIndex].type;
 		eventValue = skeletonDef->AnimEventsList[animNum][animEventIndex].value;
 	#ifdef PANGEA_ENABLE_SCRIPTING
-		NanosaurScript_OnAnimationEvent(theNode, eventValue);
+		if (markerCount < 2 * MAX_ANIM_EVENTS)
+			markers[markerCount++] = (PangeaScriptAnimationMarker){animNum, eventType, eventTime, eventValue};
 	#endif
 		
 		switch(eventType)
@@ -325,6 +330,10 @@ long	volume;
 	skeleton->CurrentAnimTime = currentTime;
 	skeleton->AnimDirection = animDirection;
 	skeleton->AnimEventIndex = animEventIndex;
+#ifdef PANGEA_ENABLE_SCRIPTING
+	if (markerCount > 0)
+		NanosaurScript_OnAnimationEvent(theNode, markers, markerCount);
+#endif
 
 }
 

@@ -732,8 +732,8 @@ Boolean BugdomScript_OnWeaponHit(ObjNode* weapon, ObjNode* target, float damage,
 		gScore = (unsigned long)score;
 	}
 	*outDamage = result.damage;
-	*outDestroyTarget = result.destroyTarget;
-	return result.hasApplyDamage ? result.applyDamage : true;
+	*outDestroyTarget = result.outcome == PANGEA_SCRIPT_HIT_DESTROY_TARGET;
+	return result.outcome == PANGEA_SCRIPT_HIT_NATIVE_DAMAGE;
 }
 
 void BugdomScript_OnPlayerSpawn(ObjNode* playerObj)
@@ -1011,13 +1011,13 @@ void BugdomScript_OnCustomTrigger(ObjNode* triggerNode, ObjNode* whoNode, Byte s
 	}
 }
 
-void BugdomScript_OnAnimationEvent(ObjNode* obj, int eventValue)
+void BugdomScript_OnAnimationEvent(ObjNode* obj, const PangeaScriptAnimationMarker* markers, int count)
 {
 	if (obj && obj->ScriptDefinitionID[0] && obj->ScriptObjectID > 0)
 	{
 		PangeaScriptObjectHandle handle = {obj->ScriptObjectID, obj->ScriptObjectGeneration};
-		if (PangeaScript_ObjectExists(handle))
-			(void) PangeaScript_CallObjectEventWithValue(handle, &gScriptFrameContext, "animationEvent", eventValue);
+		for (int i = 0; i < count && PangeaScript_ObjectExists(handle); i++)
+			(void) PangeaScript_CallAnimationMarker(handle, &gScriptFrameContext, &markers[i]);
 	}
 }
 

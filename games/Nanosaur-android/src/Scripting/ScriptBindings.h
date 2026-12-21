@@ -31,7 +31,7 @@ void NanosaurScript_RunObjectFrame(ObjNode* obj);
 bool NanosaurScript_RunNativeTransition(ObjNode* obj);
 void NanosaurScript_OnObjectDeleted(ObjNode* obj);
 void NanosaurScript_OnCustomTrigger(ObjNode* triggerNode, ObjNode* whoNode, Byte sideBits);
-void NanosaurScript_OnAnimationEvent(ObjNode* obj, int eventValue);
+void NanosaurScript_OnAnimationEvent(ObjNode* obj, const PangeaScriptAnimationMarker* markers, int count);
 Boolean NanosaurScript_TryReplaceTerrainItem(TerrainItemEntryType* itemPtr, int itemIndex, int nativeType, float x, float z);
 int NanosaurScript_ProbeTerrainReplacementJS(int itemIndex, int nativeType, float x, float z);
 int NanosaurScript_ProbeCheckpointResetJS(void);

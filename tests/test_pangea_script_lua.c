@@ -1193,7 +1193,7 @@ static void test_public_object_lifecycle(void)
 		" assert(ctx.objectType == 'lifecycle-test' and ctx.definitionId == 'custom.lifecycle');"
 		" local state = pangea.object.state(ctx.object);"
 		" if ctx.event == 'spawn' then state.value = 7; state.nested = {score=3, labels={'baseline'}}; pangea.time.after(100, function() end); pangea.events.on('checkpoint-test', function() end) end;"
-		" if ctx.event == 'animationEvent' then assert(ctx.eventValue == 37) end;"
+		" if ctx.event == 'animationEvent' then assert(ctx.eventValue == 37 and ctx.animationIndex == 2 and ctx.animationEventType == 6 and ctx.animationTick == 11) end;"
 		" if ctx.event == 'animationComplete' then completionCount = completionCount + 1; assert(ctx.eventValue == nil) end;"
 		" if ctx.event == 'checkpointReset' then checkpointCount = checkpointCount + 1; local diagnostics = pangea.api.diagnostics(); assert(diagnostics.activeTimers == 0 and diagnostics.activeSubscriptions == 0); assert(state.value == 7 and state.nested.score == 3 and state.nested.labels[1] == 'baseline'); if checkpointCount == 1 then state.value = 9; state.nested.score = 9 else state.value = 11; state.nested.score = 11 end; pangea.time.after(0, function() restarted = restarted + 1 end) end;"
 		" if ctx.event == 'streamIn' then streamInCount = streamInCount + 1; local diagnostics = pangea.api.diagnostics(); assert(diagnostics.activeTimers == 0 and diagnostics.activeSubscriptions == 0); local source = pangea.object.source(ctx.object); assert(source.kind == 'terrain' and source.itemIndex == 12 and source.nativeType == 7 and source.x == 10 and source.y == 2 and source.z == 30); assert(streamInCount <= 3); if streamInCount == 1 then assert(state.value == 11) else assert(state.value == nil) end end;"
@@ -1259,7 +1259,8 @@ static void test_public_object_lifecycle(void)
 	PangeaScriptFrameContext frame = {.levelNum = 1, .frameNum = 1};
 	PangeaScript_ResetLifecycleTrace();
 	assert(PangeaScript_CallObjectEvent(handle, &frame, "spawn") == PANGEA_SCRIPT_OK);
-	assert(PangeaScript_CallObjectEventWithValue(handle, &frame, "animationEvent", 37) == PANGEA_SCRIPT_OK);
+	const PangeaScriptAnimationMarker marker = {.clip = 2, .type = 6, .tick = 11, .value = 37};
+	assert(PangeaScript_CallAnimationMarker(handle, &frame, &marker) == PANGEA_SCRIPT_OK);
 	assert(PangeaScript_CallObjectEvent(handle, &frame, "animationComplete") == PANGEA_SCRIPT_OK);
 	PangeaScriptLifecycleTrace lifecycleTrace;
 	PangeaScript_GetLifecycleTrace(&lifecycleTrace);
